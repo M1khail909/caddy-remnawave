@@ -67,6 +67,11 @@ check_original() {
 }
 dir=$(mktemp -d)
 tar -xzf caddy-install.tar.gz -C "$dir"
+id=$(docker compose ps -q edge-proxy)
+if AUTHP_ADMIN_SECRET=$(openssl rand -hex 14) python3 "$dir/caddy-install/install.py"; then exit 1; fi
+[[ $(docker compose ps -q edge-proxy) == "$id" && ! -e "$state/installation.json" ]]
+cmp compose.yaml compose.orig
+cmp Caddyfile Caddyfile.orig
 sed -i 's/remnawave-subscription-middleware:80/127.0.0.1:65530/' "$dir/caddy-install/limits.conf"
 if python3 "$dir/caddy-install/install.py"; then exit 1; fi
 check_original
@@ -77,5 +82,7 @@ dir=$(mktemp -d) && tar -xzf caddy-install.tar.gz -C "$dir" && /usr/bin/python3 
 id=$(docker compose ps -q edge-proxy)
 python3 "$dir/caddy-install/install.py"
 [[ $(docker compose ps -q edge-proxy) == "$id" ]]
-python3 "$state/install.py" rollback
+(cd / && python3 "$state/install.py" update)
+[[ $(docker compose ps -q remnawave-subscription-middleware) == "$other" ]]
+(cd / && python3 "$state/install.py" rollback)
 check_original

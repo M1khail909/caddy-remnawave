@@ -279,6 +279,23 @@ def check_project(meta, candidate):
     return target.get("environment", {})
 
 
+def check_environment(env):
+    # Compare in memory only. Do not log or persist values from docker inspect.
+    values = json.loads(run("docker", "inspect", NAME))[0]["Config"]["Env"]
+    live = dict(v.split("=", 1) for v in values)
+    keys = {
+        "AUTH_TOKEN_LIFETIME",
+        "REMNAWAVE_PANEL_DOMAIN",
+        "REMNAWAVE_CUSTOM_LOGIN_ROUTE",
+    }
+    require(all(env.get(k) for k in keys), "В Compose не хватает настроек авторизации.")
+    keys.update(k for k in set(env) | set(live) if k.startswith("AUTHP_"))
+    require(
+        all(env.get(k) == live.get(k) for k in keys),
+        "Настройки авторизации в Compose и работающем контейнере различаются.",
+    )
+
+
 def verify(meta, image, attempts=1):
     for attempt in range(attempts):
         if attempt:
@@ -383,6 +400,7 @@ def install():
         candidate.write(project.encode())
         candidate.flush()
         env = check_project(meta, candidate.name)
+        check_environment(env)
     verify(meta, meta["old"])
     print(
         "2/4 Скачивание проверенного выпуска 2.11.9-r5.1 и проверка Caddyfile...",
@@ -396,16 +414,6 @@ def install():
         "AUTHP_ADMIN_SECRET",
     }
     passed = {k: v for k, v in env.items() if k in keys and v is not None}
-    for key in (
-        "AUTH_TOKEN_LIFETIME",
-        "REMNAWAVE_PANEL_DOMAIN",
-        "REMNAWAVE_CUSTOM_LOGIN_ROUTE",
-    ):
-        require(
-            passed.get(key)
-            and passed[key] == run("docker", "exec", NAME, "printenv", key),
-            f"Значение {key} в Compose не совпадает с контейнером.",
-        )
     args = [v for k in passed for v in ("-e", k)]
     run(
         "docker",
@@ -462,6 +470,7 @@ def main():
     require(
         os.geteuid() == 0 and sys.platform == "linux", "Запустите от root на Linux."
     )
+    require(sys.version_info >= (3, 8), "Требуется Python 3.8 или новее.")
     require(os.uname().machine == "x86_64", "Образ рассчитан на Linux x86_64.")
     os.umask(0o077)
     for exe in ("docker", "bash", "curl", "flock"):
@@ -490,7 +499,36 @@ def main():
             "Незавершённое переключение. Выполните install.py rollback.",
         )
         if mode == ["update"]:
-            subprocess.run(["bash", STATE / "update.sh"], check=True)
+            service = rendered(meta["compose"])["services"][meta["service"]]
+            check_environment(service.get("environment", {}))
+            print(
+                time.strftime("%Y-%m-%d %H:%M:%S"),
+                "Проверка обновлений Caddy",
+                flush=True,
+            )
+            result = subprocess.run(
+                ["bash", STATE / "update.sh"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            # Avoid recording Docker diagnostics that may contain environment values.
+            messages = {
+                "Already up to date",
+                "HTTPS checks passed",
+                "Previously rejected image",
+                "Baseline HTTPS checks failed, keeping current version",
+                "Previous image restored",
+                "Rollback needs intervention",
+                "Update failed, restoring previous image",
+            }
+            for line in (result.stdout + "\n" + result.stderr).splitlines():
+                if line in messages:
+                    print(line)
+            require(
+                result.returncode == 0,
+                "Ошибка автообновления. Проверьте состояние Caddy.",
+            )
             return
         current = run("docker", "image", "inspect", "-f", "{{.Id}}", ACTIVE)
         verify(meta, current)
