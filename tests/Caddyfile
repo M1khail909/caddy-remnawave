@@ -8,7 +8,7 @@
             realm local
             path /data/.local/caddy/users.json
         }
-        authentication portal portal {
+        authentication portal localportal {
             crypto default token lifetime 3600
             enable identity store localdb
             cookie domain panel.example.test
@@ -25,7 +25,7 @@
         authorization policy panel {
             set auth url /restricted
             allow roles authp/admin
-            with api key auth
+            with api key auth portal localportal realm local
             acl rule {
                 match role authp/admin
                 allow stop log info
@@ -43,7 +43,7 @@ http://panel.example.test:8080 {
     handle @login {
         rewrite * /auth
         request_header +X-Forwarded-Prefix /entry
-        authenticate with portal
+        authenticate with localportal
     }
     handle_path /restricted* {
         abort
@@ -53,7 +53,7 @@ http://panel.example.test:8080 {
         respond "protected-api"
     }
     route /entry* {
-        authenticate with portal
+        authenticate with localportal
     }
     route /* {
         authorize with panel
