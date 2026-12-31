@@ -33,17 +33,19 @@ cat >> "$tmp/Caddyfile" <<'EOF'
     respond "subscription"
 }
 EOF
-container=$(docker run -d -p 127.0.0.1::8080 "${args[@]}" "$image")
-addr=$(docker port "$container" 8080/tcp)
+sed -i '/^http:.*:8080 {/a\    bind 127.0.0.1' "$tmp/Caddyfile"
+container=$(docker run -d --network host "${args[@]}" "$image")
+addr=127.0.0.1:8080
 for attempt in {1..20}; do
   if curl -sf --max-time 2 -o /dev/null "http://$addr/"; then break; fi
   sleep 1
 done
 python3 tests/login.py "$addr"
 docker restart "$container" >/dev/null
-addr=$(docker port "$container" 8080/tcp)
+addr=127.0.0.1:8080
 for attempt in {1..20}; do
   if curl -sf --max-time 2 -o /dev/null "http://$addr/"; then break; fi
   sleep 1
 done
 python3 deploy/tests/limits.py "$addr"
+python3 deploy/tests/shared.py

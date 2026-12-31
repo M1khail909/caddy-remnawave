@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [test/proxy-limits, main]
-    paths: ['deploy/tests/**', 'deploy/update.sh', 'deploy/test-update.sh', '.github/workflows/check-proxy.yml']
+    paths: ['deploy/tests/**', 'deploy/update.sh', 'deploy/probes.sh', 'deploy/test-update.sh', '.github/workflows/check-proxy.yml']
 
 permissions:
   contents: read
@@ -29,3 +29,5 @@ jobs:
           echo "IMAGE=$image" >> "$GITHUB_ENV"
       - name: Test panel, API and subscription limits
         run: bash deploy/tests/check.sh "$IMAGE"
+      - name: Verify the Compose migration and local HTTPS probes
+        run: bash deploy/tests/compose.sh "$IMAGE"

@@ -111,19 +111,28 @@ https://{$REMNAWAVE_PANEL_DOMAIN} {
     }
 }
 sub.example.test {
-    rate_limit {
-        zone subscription {
-            key {client_ip}
-            events {$SUB_LIMIT:60}
-            window 10s
+    route {
+        rate_limit {
+            zone subscription {
+                key {client_ip}
+                events {$SUB_LIMIT:60}
+                window 10s
+            }
         }
-    }
-    encode
-    reverse_proxy subscriptions:80 {
-        unhealthy_request_count {$SUB_MAX_INFLIGHT:100}
-        transport http {
-            dial_timeout 3s
-            response_header_timeout 10s
+        rate_limit {
+            zone subscription_total {
+                key all_subscriptions
+                events {$SUB_TOTAL_LIMIT:200}
+                window 1s
+            }
+        }
+        encode
+        reverse_proxy subscriptions:80 {
+            unhealthy_request_count {$SUB_MAX_INFLIGHT:100}
+            transport http {
+                dial_timeout 3s
+                response_header_timeout 10s
+            }
         }
     }
 }
