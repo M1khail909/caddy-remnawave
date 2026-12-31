@@ -1,9 +1,9 @@
 """Exercise the local portal with an ephemeral CI account. Never log response bodies."""
 import http.client
-from http.cookies import SimpleCookie
 import json
 import os
 import sys
+from http.cookies import SimpleCookie
 
 client = http.client.HTTPConnection(sys.argv[1], timeout=5)
 headers = {"Host": "panel.example.test", "User-Agent": "Caddy-CI/1.0"}
