@@ -40,8 +40,9 @@ for path in / /api/users; do
   [[ $code =~ ^(302|303|307|308|401|403)$ ]]
   ! grep -q 'protected-' "$tmp/body" || exit 1
 done
+python3 tests/login.py "$addr"
 for expected in 200 200 429; do
-  code=$(request sub /sample -H "X-Forwarded-For: 192.0.2.$RANDOM")
+  code=$(request sub /sample -H "X-Forwarded-For: 192.0.2.$((RANDOM % 254 + 1))")
   echo "Subscription: $code (expected $expected)"
   [[ $code == "$expected" ]]
   if [[ $code == 200 ]]; then grep -qx subscription "$tmp/body"; fi
