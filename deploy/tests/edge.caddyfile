@@ -1,0 +1,137 @@
+{
+    http_port 80
+    https_port 443
+    email admin@example.test
+    order rate_limit first
+    order authenticate before respond
+    order authorize before respond
+    log default {
+        exclude http.handlers.rate_limit
+    }
+
+    security {
+        local identity store localdb {
+            realm local
+            path /data/.local/caddy/users.json
+        }
+
+        authentication portal localportal {
+            crypto default token lifetime {$AUTH_TOKEN_LIFETIME}
+            enable identity store localdb
+            cookie domain {$REMNAWAVE_PANEL_DOMAIN}
+            ui {
+                links {
+                    "Remnawave" "/dashboard/home" icon "las la-tachometer-alt"
+                    "My Identity" "/{$REMNAWAVE_CUSTOM_LOGIN_ROUTE}/whoami" icon "las la-user"
+                    "API Keys" "/{$REMNAWAVE_CUSTOM_LOGIN_ROUTE}/settings/apikeys" icon "las la-key"
+                    "MFA" "/{$REMNAWAVE_CUSTOM_LOGIN_ROUTE}/settings/mfa" icon "lab la-keycdn"
+                }
+            }
+            transform user {
+                match origin local
+                action add role authp/admin
+            }
+        }
+
+        authorization policy panel {
+            set auth url /restricted
+            allow roles authp/admin
+            with api key auth portal localportal realm local
+            acl rule {
+                comment "Accept"
+                match role authp/admin
+                allow stop log info
+            }
+            acl rule {
+                comment "Deny"
+                match any
+                deny log warn
+            }
+        }
+    }
+}
+(panel_backend) {
+    reverse_proxy http://panel:3000 {
+        unhealthy_request_count {$PANEL_MAX_INFLIGHT:100}
+    }
+}
+
+https://{$REMNAWAVE_PANEL_DOMAIN} {
+    rate_limit {
+        zone panel_ui {
+            match {
+                not path /api/*
+            }
+            key {client_ip}
+            events {$PANEL_UI_LIMIT:150}
+            window 10s
+        }
+        zone panel_api {
+            match {
+                path /api/*
+            }
+            key {client_ip}
+            events {$PANEL_API_LIMIT:300}
+            window 10s
+        }
+        zone panel_login {
+            match {
+                method POST
+                path_regexp panel_login (?i)(/login/?$|/sandbox/)
+            }
+            key {client_ip}
+            events {$PANEL_LOGIN_LIMIT:10}
+            window 1m
+        }
+    }
+
+    encode
+    @login_path {
+        path /{$REMNAWAVE_CUSTOM_LOGIN_ROUTE} /{$REMNAWAVE_CUSTOM_LOGIN_ROUTE}/ /{$REMNAWAVE_CUSTOM_LOGIN_ROUTE}/auth
+    }
+
+    handle @login_path {
+        rewrite * /auth
+        request_header +X-Forwarded-Prefix /{$REMNAWAVE_CUSTOM_LOGIN_ROUTE}
+        authenticate with localportal
+    }
+    handle_path /restricted* {
+        abort
+    }
+    route /api/* {
+        authorize with panel
+        import panel_backend
+    }
+    route /{$REMNAWAVE_CUSTOM_LOGIN_ROUTE}* {
+        authenticate with localportal
+    }
+    route /* {
+        authorize with panel
+        import panel_backend
+    }
+}
+sub.example.test {
+    rate_limit {
+        zone subscription {
+            key {client_ip}
+            events {$SUB_LIMIT:60}
+            window 10s
+        }
+    }
+    encode
+    reverse_proxy subscriptions:80 {
+        unhealthy_request_count {$SUB_MAX_INFLIGHT:100}
+        transport http {
+            dial_timeout 3s
+            response_header_timeout 10s
+        }
+    }
+}
+blog.example.test {
+    root * /etc/caddy/html
+    encode gzip
+    file_server
+}
+:443 {
+    abort
+}
