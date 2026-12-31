@@ -18,7 +18,7 @@ for module in dns.providers.cloudflare security http.authentication.providers.au
 done
 
 export AUTHP_ADMIN_USER=operator AUTHP_ADMIN_EMAIL=operator@example.test
-AUTHP_ADMIN_SECRET=$(openssl rand -hex 24)
+AUTHP_ADMIN_SECRET=$(openssl rand -hex 14)
 export AUTHP_ADMIN_SECRET
 args=(-v "$PWD/tests/Caddyfile:/etc/caddy/Caddyfile:ro" -e AUTHP_ADMIN_USER -e AUTHP_ADMIN_EMAIL -e AUTHP_ADMIN_SECRET)
 docker run --rm "${args[@]}" "$image" caddy validate --config /etc/caddy/Caddyfile
@@ -40,7 +40,10 @@ for path in / /api/users; do
   [[ $code =~ ^(302|303|307|308|401|403)$ ]]
   ! grep -q 'protected-' "$tmp/body" || exit 1
 done
-python3 tests/login.py "$addr"
+if ! python3 tests/login.py "$addr"; then
+  docker logs "$container" 2>&1 | jq -Rr 'fromjson? | select(.logger == "security" or .level == "warn" or .level == "error") | .msg | select(test("^[a-zA-Z ]+$"))' | tail -20
+  exit 1
+fi
 for expected in 200 200 429; do
   code=$(request sub /sample -H "X-Forwarded-For: 192.0.2.$((RANDOM % 254 + 1))")
   echo "Subscription: $code (expected $expected)"
