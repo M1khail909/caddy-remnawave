@@ -1,0 +1,80 @@
+{
+    admin off
+    auto_https off
+    order authenticate before respond
+    order authorize before respond
+    security {
+        local identity store localdb {
+            realm local
+            path /data/.local/caddy/users.json
+        }
+        authentication portal portal {
+            crypto default token lifetime 3600
+            enable identity store localdb
+            cookie domain panel.example.test
+            ui {
+                links {
+                    "Dashboard" "/dashboard/home" icon "las la-tachometer-alt"
+                }
+            }
+            transform user {
+                match origin local
+                action add role authp/admin
+            }
+        }
+        authorization policy panel {
+            set auth url /restricted
+            allow roles authp/admin
+            with api key auth
+            acl rule {
+                match role authp/admin
+                allow stop log info
+            }
+            acl rule {
+                match any
+                deny log warn
+            }
+        }
+    }
+}
+
+http://panel.example.test:8080 {
+    @login path /entry /entry/ /entry/auth
+    handle @login {
+        rewrite * /auth
+        request_header +X-Forwarded-Prefix /entry
+        authenticate with portal
+    }
+    handle_path /restricted* {
+        abort
+    }
+    route /api/* {
+        authorize with panel
+        respond "protected-api"
+    }
+    route /entry* {
+        authenticate with portal
+    }
+    route /* {
+        authorize with panel
+        respond "protected-ui"
+    }
+}
+
+http://sub.example.test:8080 {
+    route {
+        rate_limit {
+            zone subscription {
+                key {client_ip}
+                events 2
+                window 3s
+            }
+        }
+        reverse_proxy 127.0.0.1:8081
+    }
+}
+
+:8081 {
+    bind 127.0.0.1
+    respond "subscription"
+}
