@@ -51,7 +51,7 @@ jobs:
       - name: Build candidate
         if: env.SKIP != 'yes'
         run: |
-          docker build --pull --build-arg CADDY --build-arg SECURITY --build-arg CLOUDFLARE --build-arg RATELIMIT \
+          docker build --platform linux/amd64 --provenance=false --pull --build-arg CADDY --build-arg SECURITY --build-arg CLOUDFLARE --build-arg RATELIMIT \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.version=$CADDY-$KEY" \
@@ -70,8 +70,19 @@ jobs:
           set -euo pipefail
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           tag="$IMAGE:$CADDY-r$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
-          docker tag candidate:ci "$tag"
-          docker push "$tag"
-          docker tag candidate:ci "$IMAGE:latest"
-          docker push "$IMAGE:latest"
+          expected=$(docker run --rm candidate:ci sha256sum /usr/bin/caddy)
+          publish() {
+            local dest=$1
+            docker tag candidate:ci "$dest"
+            docker push --platform linux/amd64 "$dest" || {
+              docker save candidate:ci -o "$RUNNER_TEMP/caddy.tar"
+              skopeo copy --format v2s2 --authfile "$HOME/.docker/config.json" \
+                "docker-archive:$RUNNER_TEMP/caddy.tar" "docker://$dest"
+            }
+            docker pull "$dest"
+            [[ $(docker run --rm "$dest" sha256sum /usr/bin/caddy) == "$expected" ]]
+          }
+          publish "$tag"
+          publish "$IMAGE:latest"
+          docker image inspect --format '{{ index .RepoDigests 0 }}' "$tag"
           echo "Published \`$tag\` and \`$IMAGE:latest\`" >> "$GITHUB_STEP_SUMMARY"
