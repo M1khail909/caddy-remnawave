@@ -3,6 +3,7 @@
 set -euo pipefail
 umask 077
 service=${CADDY_SERVICE:-remnawave-caddy}
+state=${CADDY_STATE_DIR:-.}
 container=$(docker compose ps -q "$service")
 [[ -n $container ]] || { echo 'Caddy is not running' >&2; exit 1; }
 panel=$(docker exec "$container" printenv REMNAWAVE_PANEL_DOMAIN)
@@ -22,11 +23,11 @@ snapshot() {
 first=$(snapshot)
 second=$(snapshot)
 [[ $first == "$second" ]] || { echo 'Unstable HTTP status' >&2; exit 1; }
-if [[ -f caddy-probes.txt ]]; then
-  [[ $first == "$(cat caddy-probes.txt)" ]] || { echo 'Responses differ from baseline' >&2; exit 1; }
+if [[ -f "$state/caddy-probes.txt" ]]; then
+  [[ $first == "$(cat "$state/caddy-probes.txt")" ]] || { echo 'Responses differ from baseline' >&2; exit 1; }
   echo 'Both HTTPS responses match the baseline'
 else
   set -C
-  printf '%s\n' "$first" > caddy-probes.txt
+  printf '%s\n' "$first" > "$state/caddy-probes.txt"
   echo 'Saved caddy-probes.txt'
 fi

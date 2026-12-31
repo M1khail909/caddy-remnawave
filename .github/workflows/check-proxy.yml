@@ -2,12 +2,11 @@ name: Check deployed proxy rules
 on:
   workflow_dispatch:
   push:
-    branches: [test/proxy-limits, main]
-    paths: ['deploy/tests/**', 'deploy/update.sh', 'deploy/probes.sh', 'deploy/test-update.sh', '.github/workflows/check-proxy.yml']
+    branches: [test/proxy-limits, feat/one-command-install, main]
+    paths: ['deploy/**', '.github/workflows/check-proxy.yml']
 
 permissions:
   contents: read
-  packages: read
 
 jobs:
   proxy:
@@ -18,15 +17,13 @@ jobs:
         with:
           persist-credentials: false
       - run: bash deploy/test-update.sh
-      - name: Fetch released image
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Fetch public image anonymously
         run: |
-          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           image="ghcr.io/${GITHUB_REPOSITORY,,}:2.11.9-r5.1"
           docker pull "$image"
-          docker logout ghcr.io
           echo "IMAGE=$image" >> "$GITHUB_ENV"
+      - name: Verify installer, failure recovery and manual rollback
+        run: sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" bash deploy/tests/install.sh "$IMAGE"
       - name: Test panel, API and subscription limits
         run: bash deploy/tests/check.sh "$IMAGE"
       - name: Verify the Compose migration and local HTTPS probes

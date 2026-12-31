@@ -2,11 +2,12 @@
 # Run from the Caddy Compose project. Opt in by using the local :active tag.
 set -euo pipefail
 service=${CADDY_SERVICE:-remnawave-caddy}
+state=${CADDY_STATE_DIR:-.}
 repo=ghcr.io/m1khail909/caddy-remnawave
 active=caddy-remnawave:active
 backup=caddy-remnawave:rollback
 rejected=caddy-remnawave:rejected
-exec 9>.caddy-update.lock
+exec 9>"$state/.caddy-update.lock"
 flock -n 9 || exit 0
 
 image_id() { docker image inspect --format '{{.Id}}' "$1"; }
@@ -19,7 +20,7 @@ probe() {
       -o /dev/null -w '%{http_code}' "https://$host/") || return 1
     [[ $code == "$expected" ]] || return 1
     ((count+=1))
-  done < caddy-probes.txt
+  done < "$state/caddy-probes.txt"
   ((count >= 2))
 }
 activate() {

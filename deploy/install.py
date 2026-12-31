@@ -1,0 +1,514 @@
+#!/usr/bin/env python3
+"""Migrate a single local remnawave-caddy Compose service. Run as root."""
+
+import fcntl
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+STATE = Path("/var/lib/caddy-remnawave")
+RECORD = STATE / "installation.json"
+NAME = "remnawave-caddy"
+ORIGINAL = "remnawave/caddy-with-auth:latest"
+ACTIVE = "caddy-remnawave:active"
+RELEASE = "ghcr.io/m1khail909/caddy-remnawave@sha256:dbe8b94b33e9e34a2710f3e170255cdbe21f65387157b7cd24eb9789a953c5ce"
+CRON = Path("/etc/cron.d/caddy-remnawave")
+UNIT = Path("/etc/systemd/system/caddy-remnawave-update.service")
+TIMER = UNIT.with_suffix(".timer")
+
+
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def run(*args, env=None, timeout=120):
+    # Compose config, inspect and validator diagnostics can contain credentials.
+    result = subprocess.run(
+        args, capture_output=True, check=False, text=True, timeout=timeout, env=env
+    )
+    if result.returncode:
+        label = " ".join(str(a) for a in args[:3])
+        raise RuntimeError(f"Ошибка при выполнении {label} (код {result.returncode})")
+    return result.stdout.strip()
+
+
+def atomic(path, content, mode=0o600):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        temp = Path(out.name)
+        try:
+            out.write(content)
+            out.flush()
+            os.fsync(out.fileno())
+            if path.exists():
+                st = path.stat()
+                os.fchown(out.fileno(), st.st_uid, st.st_gid)
+                mode = st.st_mode & 0o777
+            os.fchmod(out.fileno(), mode)
+            os.replace(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def edit_compose(source):
+    # Change just the literal image line. Check the rendered project afterwards.
+    pattern = r"""(?m)^([ \t]+)image:[ \t]*(['"]?)remnawave/caddy-with-auth:latest\2[ \t]*(#[^\r\n]*)?$"""
+
+    def replacement(match):
+        indent, _, comment = match.groups()
+        return (
+            indent
+            + "image: $"
+            + "{CADDY_CANDIDATE:-caddy-remnawave:active}"
+            + (" " + comment if comment else "")
+            + "\n"
+            + indent
+            + "pull_policy: never"
+        )
+
+    text, count = re.subn(pattern, replacement, source)
+    require(
+        count == 1, "Нужна ровно одна строка image с remnawave/caddy-with-auth:latest."
+    )
+    return text
+
+
+def edit_caddy(source):
+    require(
+        not re.search(
+            r"(?m)^\s*(rate_limit\b|order rate_limit\b|\(panel_backend\)|log default\b)",
+            source,
+        ),
+        "Найдены собственные правила лимитов или журнала. Caddyfile не изменён.",
+    )
+    order, panel, sub = (
+        (HERE / "limits.conf").read_text(encoding="utf-8").rstrip().split("\n---\n")
+    )
+
+    def replace(pattern, value, count=1):
+        nonlocal source
+        source, found = re.subn(pattern, lambda _: value, source, flags=re.MULTILINE)
+        require(
+            found == count,
+            "Структура Caddyfile отличается от поддерживаемой. Нужна ручная проверка.",
+        )
+
+    replace(
+        r"^[ \t]*order authenticate before respond[ \t]*\n[ \t]*order authorize before respond[ \t]*$",
+        order,
+    )
+    replace(r"^https://\{\$REMNAWAVE_PANEL_DOMAIN\}[ \t]*\{[ \t]*$", panel + "\n")
+    replace(
+        r"^[ \t]+reverse_proxy http://remnawave:3000[ \t]*$",
+        "        import panel_backend",
+        2,
+    )
+    site = re.compile(
+        r"^(?:https://)?([a-zA-Z0-9.-]+)[ \t]*\{[ \t]*\n"
+        r"([ \t]+encode[ \t]*\n[ \t]+reverse_proxy remnawave-subscription-middleware:80[ \t]*)\n\}",
+        re.MULTILINE,
+    )
+    matches = list(site.finditer(source))
+    require(len(matches) == 1, "Не найден однозначный блок middleware подписок.")
+    m = matches[0]
+    return source[: m.start(2)] + sub + source[m.end(2) :], m[1]
+
+
+def scheduler():
+    require(
+        not any(p.exists() or p.is_symlink() for p in (CRON, UNIT, TIMER)),
+        "Уже существует задание обновления Caddy.",
+    )
+    if CRON.parent.is_dir():
+        for proc in Path("/proc").glob("[0-9]*/comm"):
+            try:
+                if proc.read_text().strip() in ("cron", "crond"):
+                    return "cron"
+            except OSError:
+                continue
+    require(
+        Path("/run/systemd/system").is_dir() and shutil.which("systemctl"),
+        "Нужен работающий cron или systemd.",
+    )
+    return "systemd"
+
+
+def schedule(kind, enable):
+    command = f"/usr/bin/python3 {STATE}/install.py update"
+    if kind == "cron":
+        if enable:
+            atomic(
+                CRON,
+                (
+                    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n"
+                    f"17 5 * * * root {command} >>{STATE}/update.log 2>&1\n"
+                ).encode(),
+                0o644,
+            )
+        elif CRON.is_file() and command in CRON.read_text():
+            CRON.unlink()
+        return
+    if enable:
+        atomic(UNIT, f"[Service]\nType=oneshot\nExecStart={command}\n".encode(), 0o644)
+        atomic(
+            TIMER,
+            b"[Timer]\nOnCalendar=*-*-* 05:17:00\n[Install]\nWantedBy=timers.target\n",
+            0o644,
+        )
+        run("systemctl", "daemon-reload")
+        run("systemctl", "enable", "--now", TIMER.name)
+        run("systemctl", "is-active", TIMER.name)
+    elif UNIT.is_file() and command in UNIT.read_text():
+        if TIMER.exists():
+            run("systemctl", "disable", "--now", TIMER.name)
+            TIMER.unlink()
+        UNIT.unlink()
+        run("systemctl", "daemon-reload")
+
+
+def setup(meta):
+    os.chdir(meta["work"])
+    os.environ.pop("CADDY_CANDIDATE", None)
+    os.environ.update(
+        COMPOSE_FILE=meta["compose"],
+        COMPOSE_PROJECT_NAME=meta["project"],
+        CADDY_SERVICE=meta["service"],
+        CADDY_STATE_DIR=meta["backup"],
+        SUB_DOMAIN=meta["sub"],
+    )
+
+
+def inspect_service():
+    obj = json.loads(run("docker", "inspect", NAME))[0]
+    labels = obj["Config"]["Labels"]
+    require(
+        obj["State"]["Running"] and obj["Config"]["Image"] == ORIGINAL,
+        "Нужен работающий контейнер remnawave-caddy с исходным образом.",
+    )
+    mounts = {v["Destination"]: v for v in obj["Mounts"]}
+    data = mounts.get("/data", {})
+    require(
+        data.get("Type") in ("volume", "bind") and data.get("RW"),
+        "Нет постоянного тома /data.",
+    )
+    mount = mounts.get("/etc/caddy/Caddyfile") or mounts.get("/etc/caddy")
+    require(mount and mount["Type"] == "bind", "Не найден bind mount Caddyfile.")
+    caddy = Path(mount["Source"])
+    if mount["Destination"] == "/etc/caddy":
+        caddy /= "Caddyfile"
+    label = "com.docker.compose.project"
+    compose = Path(labels[label + ".config_files"])
+    work = Path(labels[label + ".working_dir"])
+    for path in (compose, caddy):
+        require(
+            path.is_absolute()
+            and path.is_file()
+            and not path.is_symlink()
+            and path.stat().st_nlink == 1,
+            "Нужны один обычный файл Compose и один Caddyfile без симлинков.",
+        )
+    return {
+        "compose": str(compose),
+        "caddy": str(caddy),
+        "work": str(work),
+        "old": obj["Image"],
+        "project": labels[label],
+        "service": labels["com.docker.compose.service"],
+        "data": data["Source"],
+        "container": obj["Id"],
+    }
+
+
+def rendered(path, candidate=None):
+    env = os.environ.copy()
+    if candidate:
+        env["CADDY_CANDIDATE"] = candidate
+    return json.loads(
+        run("docker", "compose", "-f", path, "config", "--format", "json", env=env)
+    )
+
+
+def check_project(meta, candidate):
+    service = meta["service"]
+    require(
+        run("docker", "compose", "ps", "-q", service) == meta["container"],
+        "Текущий контейнер не совпадает с проектом Compose.",
+    )
+    before = rendered(meta["compose"])
+    target = before["services"][service]
+    require(
+        target["image"] == ORIGINAL and not target.get("build"),
+        "Неожиданный источник образа.",
+    )
+    volumes = {v["target"]: v for v in target["volumes"]}
+    data = volumes["/data"]
+    if data["type"] == "volume":
+        require(
+            before["volumes"][data["source"]]["name"]
+            == run(
+                "docker",
+                "inspect",
+                "-f",
+                '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}',
+                NAME,
+            ),
+            "Том /data расходится с работающим контейнером.",
+        )
+    else:
+        require(data["source"] == meta["data"], "Изменился путь /data.")
+    bind = volumes.get("/etc/caddy/Caddyfile") or volumes["/etc/caddy"]
+    bound = Path(bind["source"])
+    if bind["target"] == "/etc/caddy":
+        bound /= "Caddyfile"
+    require(str(bound) == meta["caddy"], "Изменился путь монтирования Caddyfile.")
+    target["pull_policy"] = "never"
+    for image in (ACTIVE, RELEASE):
+        target["image"] = image
+        require(
+            rendered(candidate, None if image == ACTIVE else image) == before,
+            "Compose меняет дополнительные параметры или не поддерживает выбор образа.",
+        )
+    return target.get("environment", {})
+
+
+def verify(meta, image, attempts=1):
+    for attempt in range(attempts):
+        if attempt:
+            time.sleep(2)
+        try:
+            live = json.loads(run("docker", "inspect", NAME))[0]
+            if live["Image"] != image or not live["State"]["Running"]:
+                continue
+            if not any(
+                v["Destination"] == "/data" and v["Source"] == meta["data"]
+                for v in live["Mounts"]
+            ):
+                continue
+            run("bash", STATE / "probes.sh", timeout=30)
+            return
+        except (RuntimeError, subprocess.TimeoutExpired):
+            pass
+    raise RuntimeError("Не совпали образ, том данных или контрольные ответы HTTPS.")
+
+
+def activate(meta, image):
+    run(
+        "docker",
+        "compose",
+        "up",
+        "-d",
+        "--no-deps",
+        "--no-build",
+        "--pull",
+        "never",
+        "--force-recreate",
+        meta["service"],
+        timeout=180,
+    )
+    verify(meta, image, 10)
+
+
+def save(meta, status):
+    meta["status"] = status
+    atomic(RECORD, json.dumps(meta).encode())
+
+
+def rollback(meta):
+    base = Path(meta["backup"])
+    for name in ("caddy", "compose"):
+        current = Path(meta[name]).read_bytes()
+        require(
+            current
+            in [(base / (name + suffix)).read_bytes() for suffix in (".old", ".new")],
+            "После установки файлы изменились. Автоматическая перезапись отменена.",
+        )
+    print("Возврат к исходным файлам и образу...", flush=True)
+    require(
+        run("docker", "image", "inspect", "-f", "{{.Id}}", meta["saved"])
+        == meta["old"],
+        "Резервный образ не совпадает с исходным.",
+    )
+    schedule(meta["scheduler"], False)
+    save(meta, "restoring")
+    for name in ("compose", "caddy"):
+        atomic(Path(meta[name]), (base / (name + ".old")).read_bytes())
+    run("docker", "tag", meta["old"], ORIGINAL)
+    activate(meta, meta["old"])
+    save(meta, "restored")
+    print("Исходный Caddy восстановлен. HTTPS проверен.")
+
+
+def install():
+    kind = scheduler()
+    meta = inspect_service()
+    files = {name: Path(meta[name]) for name in ("caddy", "compose")}
+    old = {name: p.read_bytes() for name, p in files.items()}
+    original = files["caddy"].read_text(encoding="utf-8")
+    require(
+        run("docker", "exec", NAME, "cat", "/etc/caddy/Caddyfile") == original.strip(),
+        "Смонтированный Caddyfile отличается от файла на диске.",
+    )
+    new, sub = edit_caddy(original)
+    project = edit_compose(files["compose"].read_text(encoding="utf-8"))
+    base = Path(
+        tempfile.mkdtemp(prefix="backup-" + time.strftime("%Y%m%d-"), dir=STATE)
+    )
+    meta.update(
+        backup=str(base),
+        sub=sub,
+        scheduler=kind,
+        saved="caddy-remnawave:" + base.name.lower(),
+    )
+    setup(meta)
+    print("Резервная копия:", base, flush=True)
+    for name, path in files.items():
+        (base / (name + ".old")).write_bytes(old[name])
+    (base / "compose.new").write_text(project, encoding="utf-8")
+    (base / "caddy.new").write_text(new, encoding="utf-8")
+    for name in ("install.py", "probes.sh", "update.sh", "limits.conf"):
+        if (HERE / name).resolve() != STATE / name:
+            atomic(STATE / name, (HERE / name).read_bytes())
+    print("1/4 Проверка Compose и исходных ответов HTTPS...", flush=True)
+    with tempfile.NamedTemporaryFile(
+        dir=files["compose"].parent, suffix=".yaml"
+    ) as candidate:
+        candidate.write(project.encode())
+        candidate.flush()
+        env = check_project(meta, candidate.name)
+    verify(meta, meta["old"])
+    print(
+        "2/4 Скачивание проверенного выпуска 2.11.9-r5.1 и проверка Caddyfile...",
+        flush=True,
+    )
+    run("docker", "pull", RELEASE, timeout=600)
+    target = run("docker", "image", "inspect", "-f", "{{.Id}}", RELEASE)
+    keys = set(re.findall(r"\{\$([A-Za-z0-9_]+)", new)) | {
+        "AUTHP_ADMIN_USER",
+        "AUTHP_ADMIN_EMAIL",
+        "AUTHP_ADMIN_SECRET",
+    }
+    passed = {k: v for k, v in env.items() if k in keys and v is not None}
+    for key in (
+        "AUTH_TOKEN_LIFETIME",
+        "REMNAWAVE_PANEL_DOMAIN",
+        "REMNAWAVE_CUSTOM_LOGIN_ROUTE",
+    ):
+        require(
+            passed.get(key)
+            and passed[key] == run("docker", "exec", NAME, "printenv", key),
+            f"Значение {key} в Compose не совпадает с контейнером.",
+        )
+    args = [v for k in passed for v in ("-e", k)]
+    run(
+        "docker",
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--tmpfs",
+        "/data",
+        "--tmpfs",
+        "/config",
+        "-v",
+        str(base / "caddy.new") + ":/etc/caddy/Caddyfile:ro",
+        *args,
+        target,
+        "caddy",
+        "validate",
+        "--config",
+        "/etc/caddy/Caddyfile",
+        env={**os.environ, **passed},
+    )
+    print("3/4 Сохранение образа и копирование /data...", flush=True)
+    run("docker", "tag", meta["old"], meta["saved"])
+    run("docker", "cp", NAME + ":/data", base / "data", timeout=600)
+    require((base / "data").is_dir(), "Не удалось сохранить /data.")
+    require(
+        all(p.read_bytes() == old[k] for k, p in files.items())
+        and run("docker", "inspect", "-f", "{{.Id}}", NAME) == meta["container"],
+        "Во время установки конфигурация или контейнер изменились.",
+    )
+    run("docker", "tag", target, ACTIVE)
+    save(meta, "switching")
+    try:
+        print("4/4 Переключение Caddy и проверка HTTPS...", flush=True)
+        for name, path in files.items():
+            atomic(path, (base / (name + ".new")).read_bytes())
+        activate(meta, target)
+        schedule(kind, True)
+        save(meta, "installed")
+    except (Exception, KeyboardInterrupt):
+        rollback(meta)
+        raise
+    print(
+        f"Готово. Caddy 2.11.9, HTTPS проверен. Автообновление через {kind} ежедневно в 05:17 по времени VPS."
+    )
+
+
+def main():
+    mode = sys.argv[1:] or ["install"]
+    require(
+        mode in (["install"], ["rollback"], ["update"]),
+        "Допустимы install, rollback, update.",
+    )
+    require(
+        os.geteuid() == 0 and sys.platform == "linux", "Запустите от root на Linux."
+    )
+    require(os.uname().machine == "x86_64", "Образ рассчитан на Linux x86_64.")
+    os.umask(0o077)
+    for exe in ("docker", "bash", "curl", "flock"):
+        require(shutil.which(exe), f"Не найдена команда {exe}.")
+    require(Path("/usr/bin/python3").exists(), "Нужен /usr/bin/python3.")
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    require(
+        not STATE.is_symlink()
+        and STATE.stat().st_uid == 0
+        and not (STATE.stat().st_mode & 0o077),
+        "Каталог состояния должен принадлежать root с правами 700.",
+    )
+    with (STATE / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        meta = json.loads(RECORD.read_text()) if RECORD.exists() else None
+        if not meta or meta["status"] == "restored":
+            require(mode == ["install"], "Нет активной установки.")
+            install()
+            return
+        setup(meta)
+        if mode == ["rollback"]:
+            rollback(meta)
+            return
+        require(
+            meta["status"] == "installed",
+            "Незавершённое переключение. Выполните install.py rollback.",
+        )
+        if mode == ["update"]:
+            subprocess.run(["bash", STATE / "update.sh"], check=True)
+            return
+        current = run("docker", "image", "inspect", "-f", "{{.Id}}", ACTIVE)
+        verify(meta, current)
+        print(
+            "Уже установлено. Проверка HTTPS пройдена. Резервная копия:", meta["backup"]
+        )
+
+
+if __name__ == "__main__":
+
+    def interrupt(*_):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, interrupt)
+    signal.signal(signal.SIGHUP, interrupt)
+    try:
+        main()
+    except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 - never emit private config in tracebacks
+        reason = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+        print("Остановлено.", reason, file=sys.stderr)
+        sys.exit(1)
