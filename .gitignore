@@ -1,0 +1,10 @@
+.env*
+Caddyfile
+!tests/Caddyfile
+*.pem
+*.key
+*.log
+__pycache__/
+.venv/
+users.json
+.local/
