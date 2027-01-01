@@ -2,6 +2,16 @@
 
 Отдельный образ для Linux amd64 с модулями [caddy-security](https://github.com/greenpau/caddy-security), [Cloudflare DNS](https://github.com/caddy-dns/cloudflare) и [caddy-ratelimit](https://github.com/mholt/caddy-ratelimit). Рабочий Caddyfile, домены, пароли и данные пользователей остаются на сервере.
 
+## Установка одной командой
+
+На VPS с исходным `remnawave/caddy-with-auth:latest` выполните от root после проверки [условий миграции и отката](deploy/INSTALL.md).
+
+```bash
+f=$(mktemp) && curl -fsSL https://github.com/M1khail909/caddy-remnawave/releases/latest/download/install.sh -o "$f" && bash "$f"
+```
+
+[Последний выпуск](https://github.com/M1khail909/caddy-remnawave/releases/latest) содержит загрузчик, архив и SHA256SUMS. Загрузчик скачивает архив конкретного выпуска и сверяет встроенную SHA-256 перед распаковкой. При переходе ненадолго прерывается HTTPS. Установщик рассчитан на описанную в инструкции структуру Caddyfile и останавливается при несовпадении.
+
 ## Выпуск
 
 [GitHub Actions](https://github.com/M1khail909/caddy-remnawave/actions/workflows/image.yml) проверяет стабильные версии Caddy и трёх модулей через Go proxy по вторникам в 03:23 UTC. Если версии совпадают с опубликованными, плановая сборка пропускается. Для обновления базового Alpine при прежних версиях запустите **Run workflow** на main. Изменения Dockerfile, тестов или CI в main тоже запускают сборку. Для pull request публикация отключена.

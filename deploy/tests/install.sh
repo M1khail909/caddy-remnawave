@@ -5,7 +5,9 @@ set -euo pipefail
 [[ ! -e /var/lib/caddy-remnawave ]]
 image=${1:?missing image}
 project=$(mktemp -d)
-python3 deploy/package.py "$project/caddy-install.tar.gz"
+layout=${2:-shared}
+cp deploy/tests/external.yml "$project/external.yml"
+bash deploy/bundle.sh installer-0.1 "$project"
 python3 - "$project/Caddyfile" <<'PY'
 from pathlib import Path
 import sys
@@ -17,6 +19,19 @@ s = s[:s.index("sub.example.test {")] + "sub.example.test {\n    encode\n    rev
 Path(sys.argv[1]).write_text(s.replace('{\n','{\n    local_certs\n    skip_install_trust\n',1))
 PY
 cd "$project"
+if [[ $layout == external ]]; then
+  mkdir html
+  mv external.yml docker-compose.yml
+  sed -i "s/TEMPORARY_CI_VALUE/$(openssl rand -hex 14)/" docker-compose.yml
+  docker network create remnawave-network
+  docker run -d --name remnawave-subscription-middleware --network remnawave-network "$image" caddy respond --listen :80 subscription
+  file=docker-compose.yml
+  service=caddy
+  other_id() { docker inspect -f '{{.Id}}' remnawave-subscription-middleware; }
+else
+  file=compose.yaml
+  service=edge-proxy
+  other_id() { docker compose ps -q remnawave-subscription-middleware; }
 printf 'AUTHP_ADMIN_SECRET=%s\nTEST_IMAGE=%s\n' "$(openssl rand -hex 14)" "$image" >.env
 cat >compose.yaml <<'EOF'
 name: ci-edge
@@ -42,7 +57,8 @@ services:
 volumes:
   data:
 EOF
-cp compose.yaml compose.orig
+fi
+cp "$file" compose.orig
 cp Caddyfile Caddyfile.orig
 docker pull remnawave/caddy-with-auth:latest
 trap 'docker compose down -v' EXIT
@@ -54,35 +70,55 @@ for i in {1..20}; do
   if docker cp remnawave-caddy:/data/caddy/pki/authorities/local/root.crt ./root.crt 2>/dev/null; then break; fi
 done
 [[ -s root.crt ]]
-other=$(docker compose ps -q remnawave-subscription-middleware)
+other=$(other_id)
 original=$(docker inspect -f '{{.Image}}' remnawave-caddy)
 state=/var/lib/caddy-remnawave
 check_original() {
-  cmp compose.yaml compose.orig
+  cmp "$file" compose.orig
   cmp Caddyfile Caddyfile.orig
   [[ $(docker inspect -f '{{.Image}}' remnawave-caddy) == "$original" ]]
-  [[ $(docker compose ps -q remnawave-subscription-middleware) == "$other" && -n $other ]]
+  [[ $(other_id) == "$other" && -n $other ]]
   [[ ! -e /etc/cron.d/caddy-remnawave && ! -e /etc/systemd/system/caddy-remnawave-update.timer ]]
   grep -q '"restored"' "$state/installation.json"
 }
 dir=$(mktemp -d)
 tar -xzf caddy-install.tar.gz -C "$dir"
-id=$(docker compose ps -q edge-proxy)
+id=$(docker compose ps -q "$service")
+if [[ $layout == external ]]; then
+  sed -i "s/AUTHP_ADMIN_SECRET=.*/AUTHP_ADMIN_SECRET=$(openssl rand -hex 14)/" "$file"
+fi
 if AUTHP_ADMIN_SECRET=$(openssl rand -hex 14) python3 "$dir/caddy-install/install.py"; then exit 1; fi
-[[ $(docker compose ps -q edge-proxy) == "$id" && ! -e "$state/installation.json" ]]
-cmp compose.yaml compose.orig
+[[ $(docker compose ps -q "$service") == "$id" && ! -e "$state/installation.json" ]]
+if [[ $layout == external ]]; then cp compose.orig "$file"; fi
+cmp "$file" compose.orig
 cmp Caddyfile Caddyfile.orig
 sed -i 's/remnawave-subscription-middleware:80/127.0.0.1:65530/' "$dir/caddy-install/limits.conf"
 if python3 "$dir/caddy-install/install.py"; then exit 1; fi
 check_original
-dir=$(mktemp -d) && tar -xzf caddy-install.tar.gz -C "$dir" && /usr/bin/python3 "$dir/caddy-install/install.py"
+# Mock only the bootstrap download. Reject a corrupt bundle before execution.
+export BUNDLE="$project/caddy-install.tar.gz"
+curl() {
+  if [[ ${!#} == https://github.com/M1khail909/caddy-remnawave/releases/download/installer-0.1/caddy-install.tar.gz ]]; then
+    cp "$BUNDLE" caddy-install.tar.gz
+    if [[ -n ${CORRUPT:-} ]]; then echo bad >> caddy-install.tar.gz; fi
+  else
+    command curl "$@"
+  fi
+}
+export -f curl
+id=$(docker compose ps -q "$service")
+if CORRUPT=1 bash install.sh; then exit 1; fi
+[[ $(docker compose ps -q "$service") == "$id" ]]
+check_original
+bash install.sh
+unset -f curl
 [[ -s /etc/cron.d/caddy-remnawave || -s /etc/systemd/system/caddy-remnawave-update.timer ]]
 [[ $(docker inspect -f '{{.Image}}' remnawave-caddy) == "$(docker image inspect -f '{{.Id}}' "$image")" ]]
-[[ $(docker compose ps -q remnawave-subscription-middleware) == "$other" ]]
-id=$(docker compose ps -q edge-proxy)
+[[ $(other_id) == "$other" ]]
+id=$(docker compose ps -q "$service")
 python3 "$dir/caddy-install/install.py"
-[[ $(docker compose ps -q edge-proxy) == "$id" ]]
+[[ $(docker compose ps -q "$service") == "$id" ]]
 (cd / && python3 "$state/install.py" update)
-[[ $(docker compose ps -q remnawave-subscription-middleware) == "$other" ]]
+[[ $(other_id) == "$other" ]]
 (cd / && python3 "$state/install.py" rollback)
 check_original

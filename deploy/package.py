@@ -1,11 +1,16 @@
 """Build the stand-alone migration bundle from an explicit file list."""
 
+import gzip
 import sys
 import tarfile
 from pathlib import Path
 
 here = Path(__file__).resolve().parent
-with tarfile.open(sys.argv[1], "w:gz") as archive:
+with (
+    open(sys.argv[1], "wb") as target,
+    gzip.GzipFile(filename="", mode="wb", fileobj=target, mtime=0) as compressed,
+    tarfile.open(fileobj=compressed, mode="w") as archive,
+):
     for name in ("install.py", "probes.sh", "update.sh", "limits.conf", "INSTALL.md"):
         path = here / name
         if not path.is_file() or path.is_symlink() or b"\r" in path.read_bytes():

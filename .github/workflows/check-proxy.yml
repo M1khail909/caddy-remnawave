@@ -2,7 +2,7 @@ name: Check deployed proxy rules
 on:
   workflow_dispatch:
   push:
-    branches: [test/proxy-limits, feat/one-command-install, main]
+    branches: [test/proxy-limits, feat/one-command-install, feat/github-installer, main]
     paths: ['deploy/**', '.github/workflows/check-proxy.yml']
 
 permissions:
@@ -12,6 +12,10 @@ jobs:
   proxy:
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        layout: [external, shared]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -23,8 +27,34 @@ jobs:
           docker pull "$image"
           echo "IMAGE=$image" >> "$GITHUB_ENV"
       - name: Verify installer, failure recovery and manual rollback
-        run: sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" bash deploy/tests/install.sh "$IMAGE"
+        run: sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" bash deploy/tests/install.sh "$IMAGE" "${{ matrix.layout }}"
       - name: Test panel, API and subscription limits
+        if: matrix.layout == 'shared'
         run: bash deploy/tests/check.sh "$IMAGE"
       - name: Verify the Compose migration and local HTTPS probes
+        if: matrix.layout == 'shared'
         run: bash deploy/tests/compose.sh "$IMAGE"
+
+  release:
+    needs: proxy
+    if: github.ref == 'refs/heads/main' && github.repository == 'M1khail909/caddy-remnawave'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Publish the tested installer and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="installer-$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+          bash deploy/bundle.sh "$tag" dist
+          (cd dist && sha256sum -c SHA256SUMS)
+          [[ $(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha) == "$GITHUB_SHA" ]]
+          gh release create "$tag" dist/install.sh dist/caddy-install.tar.gz dist/SHA256SUMS \
+            --target "$GITHUB_SHA" --latest --title "Caddy Remnawave · $tag" \
+            --notes "Установка и откат описаны в [инструкции](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/deploy/INSTALL.md)."

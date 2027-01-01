@@ -1,0 +1,33 @@
+# Only synthetic values. Hosts are bound to loopback in CI.
+services:
+  caddy:
+    image: remnawave/caddy-with-auth:latest
+    container_name: remnawave-caddy
+    restart: unless-stopped
+    environment:
+      - AUTH_TOKEN_LIFETIME=3600
+      - REMNAWAVE_PANEL_DOMAIN=panel.example.test
+      - REMNAWAVE_CUSTOM_LOGIN_ROUTE=entry
+      - AUTHP_ADMIN_USER=operator
+      - AUTHP_ADMIN_EMAIL=operator@example.test
+      - AUTHP_ADMIN_SECRET=TEMPORARY_CI_VALUE
+    ports:
+      - "127.0.0.1:80:80"
+      - "127.0.0.1:443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./html:/etc/caddy/html:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - remnawave-network
+
+networks:
+  remnawave-network:
+    name: remnawave-network
+    driver: bridge
+    external: true
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -1,10 +1,18 @@
 # Переход на Caddy Remnawave
 
-Загрузите caddy-install.tar.gz в /root и выполните от root на VPS.
+Прочитайте требования ниже и выполните на VPS от root.
+
+```bash
+f=$(mktemp) && curl -fsSL https://github.com/M1khail909/caddy-remnawave/releases/latest/download/install.sh -o "$f" && bash "$f"
+```
+
+Для загрузки нужны curl, tar, mktemp и sha256sum. Загрузчик сверяет SHA-256 архива перед распаковкой. Альтернативный вариант для уже скачанного архива в /root приведён ниже.
 
 ```bash
 cd /root && dir=$(mktemp -d) && tar -xzf caddy-install.tar.gz -C "$dir" && /usr/bin/python3 "$dir/caddy-install/install.py"
 ```
+
+Ожидается исходная конфигурация с директивами authenticate и authorize, блоком https://{$REMNAWAVE_PANEL_DOMAIN}, двумя прокси к http://remnawave:3000 и отдельным доменом подписок с encode и reverse_proxy remnawave-subscription-middleware:80. Скрипт находит имя сервиса по меткам Compose и сохраняет порты, тома, сети и остальные настройки. Если в Compose указаны пароли, ограничьте чтение файла администратором и не публикуйте его.
 
 Поддерживается Linux x86_64 с Python 3.8+, Docker Compose v2, bash, curl, flock и cron или systemd. Нужен локальный контейнер remnawave-caddy с образом remnawave/caddy-with-auth:latest, одним файлом Compose, подключённым с хоста Caddyfile, постоянным /data и действующими сертификатами обоих сайтов на 127.0.0.1:443. Запускайте до ручного изменения Caddyfile. Отключите другие обновляторы этого контейнера. Если трафик идёт через CDN, сначала проверьте trusted_proxies, иначе один лимит могут делить все клиенты прокси.
 
