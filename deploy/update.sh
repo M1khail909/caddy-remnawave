@@ -8,6 +8,7 @@ state=${CADDY_STATE_DIR:-.}
 tools=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=ghcr.io/m1khail909/caddy-remnawave
 active=caddy-remnawave:active
+pending=caddy-remnawave:pending
 backup=caddy-remnawave:rollback
 rejected=caddy-remnawave:rejected
 exec 9>"$state/.caddy-update.lock"
@@ -82,22 +83,26 @@ if ! auth_check "$old" "$new"; then
   echo 'Candidate auth checks failed, keeping current version' >&2
   exit 1
 fi
-docker tag "$old" "$backup"
+# Keep the last known good rollback tag untouched until the candidate passes.
+docker tag "$old" "$pending"
 if activate "$new" && auth_check "$new" "$new"; then
   echo 'HTTPS checks passed'
   if [[ $mode == previous ]]; then
     docker tag "$old" "$rejected"
+    docker image rm --no-prune "$pending"
     echo 'Предыдущая сборка восстановлена.'
     cleanup_images idle
   else
+    docker tag "$old" "$backup"
+    docker image rm --no-prune "$pending"
     cleanup_images updated
   fi
   exit 0
 fi
 echo 'Update failed, restoring previous image' >&2
 if activate "$old"; then
-  docker tag "$new" "$rejected"
-  if [[ -n $prior && $prior != "$new" ]]; then docker tag "$prior" "$backup"; fi
+  if [[ $mode == update ]]; then docker tag "$new" "$rejected"; fi
+  docker image rm --no-prune "$pending"
   echo 'Previous image restored' >&2
   auth_check "$old" "$old" || echo 'Restored image auth checks failed' >&2
 else

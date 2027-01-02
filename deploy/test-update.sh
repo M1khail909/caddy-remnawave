@@ -31,14 +31,17 @@ docker() {
       case "${!#}" in
         *:active) echo "$active_id" ;;
         *:latest) echo "$candidate" ;;
+        *:rollback) echo "$saved" ;;
         *:rejected) echo "$bad_id" ;;
         *) return 2 ;;
       esac ;;
+    'image rm') [[ $3 == --no-prune && $4 == caddy-remnawave:pending && $held == old ]] || return 1; held=none ;;
     'inspect -f') echo "$running" ;;
     'pull ghcr.io/m1khail909/caddy-remnawave:latest') : ;;
     'tag old'|'tag new')
       case "$3" in
         *:active) active_id=$2 ;;
+        *:pending) held=$2 ;;
         *:rollback) saved=$2 ;;
         *:rejected) bad_id=$2 ;;
         *) return 2 ;;
@@ -48,7 +51,7 @@ docker() {
 }
 for scenario in same success baseline invalid rollback rejected preauth postauth; do
   (
-    active_id=old running=old candidate=new starts=0 checks=0 cleaned=0 bad_id=none saved=none
+    active_id=old running=old candidate=new starts=0 checks=0 cleaned=0 bad_id=none saved=prior held=none
     expected_status=1 expected_starts=0 expected=old
     case $scenario in
       same) candidate=old; expected_status=0 ;;
@@ -58,7 +61,8 @@ for scenario in same success baseline invalid rollback rejected preauth postauth
     esac
     trap 'status=$?; trap - EXIT; set -e
       [[ $status == "$expected_status" && $starts == "$expected_starts" && $running == "$expected" && $active_id == "$expected" ]] || exit 1
-      if ((starts)); then [[ $saved == old ]] || exit 1; fi
+      [[ $held == none ]] || exit 1
+      if [[ $scenario == success ]]; then [[ $saved == old ]] || exit 1; else [[ $saved == prior ]] || exit 1; fi
       if [[ $expected_status == 0 ]]; then [[ $cleaned == 1 ]] || exit 1; else [[ $cleaned == 0 ]] || exit 1; fi
       case "$scenario" in
         preauth) [[ $checks == 1 ]] || exit 1 ;;

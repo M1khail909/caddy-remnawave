@@ -2,6 +2,7 @@
 # Run only in the disposable installer test VM with synthetic data.
 set -euo pipefail
 [[ $EUID == 0 && $RUNNER_ENVIRONMENT == github-hosted && $GITHUB_ACTIONS == true ]]
+trap 'echo "Maintenance test failed at line $LINENO" >&2' ERR
 state=/var/lib/caddy-remnawave
 [[ -x /usr/local/bin/caddy-menu ]]
 original=$(docker inspect -f '{{.Id}}' remnawave-caddy)
@@ -21,7 +22,7 @@ busy=$(sample busy "$src")
 saved=$(sample preserve "$src")
 docker tag "$saved" caddy-remnawave:rollback
 docker create --name ci-hold ci-busy >/dev/null
-for name in stale foreign busy; do docker tag "$original" "ci-$name"; done
+for name in stale foreign busy; do docker tag caddy-remnawave:active "ci-$name"; done
 docker image inspect "$unused" "$busy" "$foreign" >/dev/null
 # Refuse both rollbacks and cleanup. The scheduler is disabled and re-enabled.
 printf '3\n5\nn\n6\nn\n7\nn\n0\n' | caddy-menu >menu.txt
@@ -40,6 +41,6 @@ bash install.sh upgrade
 [[ $(stat -c %s "$state/update.log.1") == 1048576 ]]
 [[ $(stat -c %s "$state/update.log") == 0 ]]
 if docker image inspect "$unused" >/dev/null 2>&1; then exit 1; fi
-docker image inspect "$busy" "$foreign" "$saved" "$old" "$original" >/dev/null
+docker image inspect "$busy" "$foreign" "$saved" "$old" caddy-remnawave:active >/dev/null
 [[ $(docker inspect -f '{{.Id}}' remnawave-caddy) == "$original" ]]
 echo "Cleanup preserved foreign, referenced and rollback images; menu and log rotation passed."
