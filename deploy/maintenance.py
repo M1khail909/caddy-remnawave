@@ -145,7 +145,7 @@ def rotate_log(path):
         output.truncate(0)
 
 
-def menu(entry, record, scheduled):
+def menu(execute, record, scheduled):
     # Each action acquires its own lock. An idle menu must not block cron.
     while True:
         if not record.is_file():
@@ -192,6 +192,16 @@ def menu(entry, record, scheduled):
             if action not in modes:
                 print("Введите число от 0 до 7.")
                 continue
+            if action == "6":
+                previous = optional_id(PREVIOUS)
+                if not previous or previous in (
+                    optional_id(ACTIVE),
+                    optional_id(REJECTED),
+                ):
+                    print(
+                        "Нет предыдущей сборки для отката. Она появится после успешного обновления."
+                    )
+                    continue
             if action in ("2", "6", "7"):
                 warning = {
                     "2": "При наличии новой версии перезапустится только Caddy.",
@@ -202,7 +212,8 @@ def menu(entry, record, scheduled):
                 if input("Введите YES для подтверждения › ").strip() != "YES":
                     print("Отменено.")
                     continue
-            subprocess.run([sys.executable, entry, modes[action]], check=False)
+            # Keep all prompts on the same input stream, including piped answers.
+            execute([modes[action]])
         except EOFError:
             return
 

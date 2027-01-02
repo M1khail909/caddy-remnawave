@@ -7,10 +7,14 @@
 На VPS с исходным `remnawave/caddy-with-auth:latest` выполните от root после проверки [условий миграции и отката](deploy/INSTALL.md).
 
 ```bash
-f=$(mktemp) && curl -fsSL https://github.com/M1khail909/caddy-remnawave/releases/latest/download/install.sh -o "$f" && bash "$f"
+(set -e; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -fsSL https://github.com/M1khail909/caddy-remnawave/releases/latest/download/install.sh -o "$f"; bash "$f")
 ```
 
 [Последний выпуск](https://github.com/M1khail909/caddy-remnawave/releases/latest) содержит загрузчик, архив и SHA256SUMS. Загрузчик скачивает архив конкретного выпуска и сверяет встроенную SHA-256 перед распаковкой. При переходе ненадолго прерывается HTTPS. Установщик рассчитан на описанную в инструкции структуру Caddyfile и останавливается при несовпадении.
+
+## Меню и автоочистка
+
+После установки выполните `caddy-menu` от root. В меню доступны проверка и применение обновления, переключение расписания, тест авторизации, очистка и два варианта отката. На уже настроенном сервере [обновите скрипты без перезапуска Caddy](deploy/INSTALL.md#управление-уже-установленным-caddy).
 
 ## Выпуск
 
@@ -23,7 +27,7 @@ CI передаёт конкретные версии в xcaddy и сравни�
 ## Подключение на VPS
 
 1. Убедитесь, что `uname -m` показывает `x86_64`. Сохраните вне Git резервные копии Compose, Caddyfile и хранилища /data с сертификатами и локальной базой пользователей. Проверьте, что известны предыдущий образ и способ входа на сервер в обход прокси.
-2. Скачайте [публичный образ GHCR](https://github.com/users/M1khail909/packages/container/package/caddy-remnawave) командой `docker pull ghcr.io/m1khail909/caddy-remnawave:2.11.9-r5.1`. Для установки и обновлений на VPS не нужны учётная запись GitHub или персональный токен. Репозиторий исходного кода остаётся приватным.
+2. Скачайте [публичный образ GHCR](https://github.com/users/M1khail909/packages/container/package/caddy-remnawave) командой `docker pull ghcr.io/m1khail909/caddy-remnawave:2.11.9-r5.1`. Для установки и обновлений на VPS не нужны учётная запись GitHub или персональный токен.
 3. Для ручного управления версиями в сервисе Caddy задайте `image: ghcr.io/m1khail909/caddy-remnawave:2.11.9-r5.1`. Сохраните прежние правила авторизации и все подключения томов. Если используете архив перехода с автообновлением, следуйте его инструкции с локальным тегом `caddy-remnawave:active` и `pull_policy: never`. Команды ниже предназначены для ручной установки.
 4. Команды ниже предполагают, что ключ сервиса тоже называется remnawave-caddy. Проверьте его по `docker compose config --services`.
 
@@ -56,4 +60,4 @@ rate_limit {
 
 После изменения только Caddyfile проверьте, что контейнер видит новую версию файла, и примените её через `docker compose exec -T remnawave-caddy caddy reload --config /etc/caddy/Caddyfile`. Замена самого бинарника требует пересоздания Caddy. Публикация в GHCR не перезапускает сервисы на VPS.
 
-Для дальнейших выпусков доступно [автообновление с проверками HTTPS и откатом](deploy/README.md). Оно включается отдельно на VPS.
+Для дальнейших выпусков доступно [автообновление с проверками HTTPS и откатом](deploy/README.md). Основной установщик включает его автоматически.

@@ -696,8 +696,7 @@ def upgrade_checks(meta):
     )
 
 
-def main():
-    mode = sys.argv[1:] or ["install"]
+def main(mode):
     require(
         len(mode) == 1
         and mode[0]
@@ -735,7 +734,7 @@ def main():
         "Каталог состояния должен принадлежать root с правами 700.",
     )
     if mode == ["menu"]:
-        maintenance.menu(STATE / "install.py", RECORD, scheduled)
+        maintenance.menu(execute, RECORD, scheduled)
         return
     with (STATE / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -814,7 +813,9 @@ def main():
                     print(line)
             require(
                 result.returncode == 0,
-                "Ошибка автообновления. Проверьте состояние Caddy.",
+                "Не удалось вернуться к предыдущей сборке. Проверьте состояние Caddy."
+                if mode == ["previous"]
+                else "Ошибка автообновления. Проверьте состояние Caddy.",
             )
             return
         current = run("docker", "image", "inspect", "-f", "{{.Id}}", ACTIVE)
@@ -822,6 +823,18 @@ def main():
         print(
             "Уже установлено. Проверка HTTPS пройдена. Резервная копия:", meta["backup"]
         )
+
+
+def execute(mode):
+    try:
+        main(mode)
+        return 0
+    except BlockingIOError:
+        print("Уже выполняется другая операция Caddy.", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 - never emit private config in tracebacks
+        reason = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+        print("Остановлено.", reason, file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":
@@ -832,11 +845,7 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, interrupt)
     signal.signal(signal.SIGHUP, interrupt)
     try:
-        main()
-    except BlockingIOError:
-        print("Уже выполняется другая операция Caddy.", file=sys.stderr)
-        sys.exit(1)
-    except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 - never emit private config in tracebacks
-        reason = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
-        print("Остановлено.", reason, file=sys.stderr)
-        sys.exit(1)
+        sys.exit(execute(sys.argv[1:] or ["install"]))
+    except KeyboardInterrupt:
+        print("Операция прервана.", file=sys.stderr)
+        sys.exit(130)

@@ -8,7 +8,7 @@
 
 ## Включение
 
-1. Скопируйте `update.sh`, `authcheck.py` и `probes.sh` в каталог Compose для Caddy. Ограничьте запись в каталог администратором. Из него выполните команду для текущего проверенного контейнера.
+1. Скопируйте `update.sh`, `authcheck.py`, `maintenance.py` и `probes.sh` в каталог Compose для Caddy. Ограничьте запись в каталог администратором. Из него выполните команду для текущего проверенного контейнера.
 
 ```sh
 docker tag "$(docker inspect -f '{{.Image}}' remnawave-caddy)" caddy-remnawave:active
@@ -50,5 +50,7 @@ sub.example.test 404
 docker tag caddy-remnawave:rollback caddy-remnawave:active &&
 docker compose up -d --no-deps --no-build --pull never remnawave-caddy
 ```
+
+При ручной установке отдельного скрипта меню не устанавливается. После успешного обновления или ответа об актуальной версии запускается [очистка старых образов](INSTALL.md#что-очищается). Для такой установки ротацию перенаправленного вручную журнала настройте самостоятельно.
 
 Локальные тесты скрипта используют имитацию команд, запускаются из корня репозитория через `bash deploy/test-update.sh` и не требуют сервера.
