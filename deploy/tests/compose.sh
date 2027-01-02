@@ -6,9 +6,16 @@ export AUTHP_ADMIN_USER=operator AUTHP_ADMIN_EMAIL=operator@example.test
 AUTHP_ADMIN_SECRET=$(openssl rand -hex 14)
 export AUTHP_ADMIN_SECRET
 project=$(mktemp -d)
-cp deploy/{probes,update}.sh "$project/"
+cp deploy/{probes,update}.sh deploy/authcheck.py "$project/"
+PYTHONDONTWRITEBYTECODE=1 python3 - "$project/fixture" <<'PY'
+from pathlib import Path
+import sys
+sys.path.insert(0, "deploy")
+from install import portal_config
+Path(sys.argv[1]).write_text(portal_config(Path("deploy/tests/edge.caddyfile").read_text()))
+PY
 sed -e '1a\    local_certs\n    skip_install_trust' \
-    -e 's/subscriptions:80/127.0.0.1:8082/' deploy/tests/edge.caddyfile > "$project/Caddyfile.new"
+    -e 's/subscriptions:80/127.0.0.1:8082/' "$project/fixture" > "$project/Caddyfile.new"
 cd "$project"
 cat >> Caddyfile.new <<'EOF'
 :8082 {
@@ -46,15 +53,29 @@ for attempt in {1..15}; do
   if docker compose cp remnawave-caddy:/data/caddy/pki/authorities/local/root.crt ./root.crt && bash probes.sh; then break; fi
 done
 [[ -s caddy-probes.txt ]]
-# Substitute only the remote pull. Test all local Compose operations with real images.
+# Break only the live candidate's realm assignment. HTTPS / must stay identical.
+cp Caddyfile.new working.conf
+original=$(docker inspect -f '{{.Image}}' "$(docker compose ps -q remnawave-caddy)")
+export original
 docker() {
   if [[ $1 == pull ]]; then
     command docker tag "$TEST_IMAGE" "$2"
+  elif [[ $1 == compose && $2 == up && -n ${BREAK_AUTH:-} ]]; then
+    if [[ $(command docker image inspect -f '{{.Id}}' caddy-remnawave:active) != "$original" ]]; then
+      sed '/request_header @legacy_local_key/d' working.conf > Caddyfile.new
+    else
+      cp working.conf Caddyfile.new
+    fi
+    command docker "$@"
   else
     command docker "$@"
   fi
 }
 export -f docker
+if BREAK_AUTH=yes bash update.sh; then exit 1; fi
+[[ $(docker inspect -f '{{.Image}}' "$(docker compose ps -q remnawave-caddy)") == "$original" ]]
+[[ $(docker image inspect -f '{{.Id}}' caddy-remnawave:rejected) == "$(docker image inspect -f '{{.Id}}' "$TEST_IMAGE")" ]]
+docker image rm caddy-remnawave:rejected
 bash update.sh
 bash probes.sh
 [[ $(docker image inspect -f '{{.Id}}' "$TEST_IMAGE") == "$(docker inspect -f '{{.Image}}' "$(docker compose ps -q remnawave-caddy)")" ]]

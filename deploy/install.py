@@ -562,7 +562,7 @@ def install():
         (base / (name + ".old")).write_bytes(old[name])
     (base / "compose.new").write_text(project, encoding="utf-8")
     (base / "caddy.new").write_text(new, encoding="utf-8")
-    for name in ("install.py", "probes.sh", "update.sh", "limits.conf"):
+    for name in ("install.py", "probes.sh", "update.sh", "limits.conf", "authcheck.py"):
         if (HERE / name).resolve() != STATE / name:
             atomic(STATE / name, (HERE / name).read_bytes())
     print("1/4 Проверка Compose и исходных ответов HTTPS...", flush=True)
@@ -607,11 +607,40 @@ def install():
     )
 
 
+def verify_auth(meta, directory):
+    active = run("docker", "image", "inspect", "-f", "{{.Id}}", ACTIVE)
+    verify(meta, active)
+    result = subprocess.run(
+        [sys.executable, directory / "authcheck.py", NAME, active, active],
+        check=False,
+    )
+    require(
+        result.returncode == 0,
+        "Не прошла проверка авторизации. Проверьте конфигурацию портала и совместимость API-ключей.",
+    )
+
+
+def upgrade_checks(meta):
+    verify_auth(meta, HERE)
+    # The existing scheduler calls STATE/install.py. Publish that entry point last.
+    for name in ("authcheck.py", "update.sh", "install.py"):
+        atomic(STATE / name, (HERE / name).read_bytes())
+    print("Проверки авторизации включены. Контейнер и расписание не менялись.")
+
+
 def main():
     mode = sys.argv[1:] or ["install"]
     require(
-        mode in (["install"], ["rollback"], ["update"], ["repair-portal"]),
-        "Допустимы install, rollback, update, repair-portal.",
+        mode
+        in (
+            ["install"],
+            ["rollback"],
+            ["update"],
+            ["repair-portal"],
+            ["upgrade-checks"],
+            ["auth-check"],
+        ),
+        "Допустимы install, rollback, update, repair-portal, upgrade-checks, auth-check.",
     )
     require(
         os.geteuid() == 0 and sys.platform == "linux", "Запустите от root на Linux."
@@ -644,6 +673,12 @@ def main():
             meta["status"] == "installed",
             "Незавершённое переключение. Выполните install.py rollback.",
         )
+        if mode == ["upgrade-checks"]:
+            upgrade_checks(meta)
+            return
+        if mode == ["auth-check"]:
+            verify_auth(meta, STATE)
+            return
         if mode == ["repair-portal"]:
             repair_portal(meta)
             return
@@ -664,6 +699,9 @@ def main():
             # Avoid recording Docker diagnostics that may contain environment values.
             messages = {
                 "Already up to date",
+                "Portal login and API keys passed",
+                "Candidate auth checks failed, keeping current version",
+                "Restored image auth checks failed",
                 "HTTPS checks passed",
                 "Previously rejected image",
                 "Baseline HTTPS checks failed, keeping current version",
@@ -672,7 +710,9 @@ def main():
                 "Update failed, restoring previous image",
             }
             for line in (result.stdout + "\n" + result.stderr).splitlines():
-                if line in messages:
+                if line in messages or re.fullmatch(
+                    r"Auth check failed at line [0-9]+ [A-Za-z]+", line
+                ):
                     print(line)
             require(
                 result.returncode == 0,

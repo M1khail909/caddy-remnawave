@@ -2,8 +2,8 @@
 # Release-specific download and checksum. Run the complete script as root.
 set -euo pipefail
 umask 077
-if [[ $# != 0 && ( $# != 1 || $1 != repair-portal ) ]]; then
-  echo 'Допустим только дополнительный аргумент repair-portal.' >&2
+if [[ $# != 0 && ( $# != 1 || $1 != repair-portal && $1 != upgrade-checks ) ]]; then
+  echo 'Допустимы repair-portal и upgrade-checks.' >&2
   exit 1
 fi
 if [[ $EUID -ne 0 || $(uname -s) != Linux || $(uname -m) != x86_64 ]]; then

@@ -11,7 +11,14 @@ with (
     gzip.GzipFile(filename="", mode="wb", fileobj=target, mtime=0) as compressed,
     tarfile.open(fileobj=compressed, mode="w") as archive,
 ):
-    for name in ("install.py", "probes.sh", "update.sh", "limits.conf", "INSTALL.md"):
+    for name in (
+        "install.py",
+        "probes.sh",
+        "update.sh",
+        "limits.conf",
+        "authcheck.py",
+        "INSTALL.md",
+    ):
         path = here / name
         if not path.is_file() or path.is_symlink() or b"\r" in path.read_bytes():
             raise ValueError(f"Expected a regular LF text file: {name}")

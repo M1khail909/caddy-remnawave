@@ -165,6 +165,11 @@ grep -q 'request_header @legacy_local_key X-Auth-Realm local' Caddyfile
 id=$(docker compose ps -q "$service")
 bash install.sh repair-portal
 [[ $(docker compose ps -q "$service") == "$id" ]]
+# Exercise upgrading a running installation without restarting its proxy.
+bash install.sh upgrade-checks
+[[ $(docker compose ps -q "$service") == "$id" ]]
+cmp "$project/clean-limits" "$state/limits.conf"
+(cd / && python3 "$state/install.py" auth-check)
 unset -f curl
 [[ $(grep -c 'zone subscription {' Caddyfile) == 1 ]]
 [[ $(grep -c 'zone subscription_total {' Caddyfile) == 1 ]]

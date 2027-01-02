@@ -3,6 +3,7 @@
 set -euo pipefail
 service=${CADDY_SERVICE:-remnawave-caddy}
 state=${CADDY_STATE_DIR:-.}
+tools=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=ghcr.io/m1khail909/caddy-remnawave
 active=caddy-remnawave:active
 backup=caddy-remnawave:rollback
@@ -22,6 +23,12 @@ probe() {
     ((count+=1))
   done < "$state/caddy-probes.txt"
   ((count >= 2))
+}
+auth_check() {
+  local container
+  container=$(docker compose ps -q "$service") || return 1
+  [[ -n $container && $(docker inspect -f '{{.Image}}' "$container") == "$1" ]] || return 1
+  python3 "$tools/authcheck.py" "$container" "$old" "$2" || return 1
 }
 activate() {
   local target=$1 container
@@ -52,12 +59,17 @@ export CADDY_CANDIDATE="$repo:latest"
 [[ $(docker compose config --images "$service") == "$CADDY_CANDIDATE" ]] || { echo 'Missing candidate substitution'; exit 1; }
 docker compose run --rm --no-deps --pull never "$service" caddy adapt --config /etc/caddy/Caddyfile >/dev/null
 unset CADDY_CANDIDATE
+if ! auth_check "$old" "$new"; then
+  echo 'Candidate auth checks failed, keeping current version' >&2
+  exit 1
+fi
 docker tag "$old" "$backup"
-if activate "$new"; then echo 'HTTPS checks passed'; exit 0; fi
+if activate "$new" && auth_check "$new" "$new"; then echo 'HTTPS checks passed'; exit 0; fi
 echo 'Update failed, restoring previous image' >&2
 if activate "$old"; then
   docker tag "$new" "$rejected"
   echo 'Previous image restored' >&2
+  auth_check "$old" "$old" || echo 'Restored image auth checks failed' >&2
 else
   echo 'Rollback needs intervention' >&2
 fi

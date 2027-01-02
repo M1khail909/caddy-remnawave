@@ -12,6 +12,11 @@ curl() {
   [[ $scenario != baseline && ( $scenario != rollback || $running == old ) ]] || return 1
   if [[ ${!#} == https://panel.example.test/ ]]; then echo 302; else echo 404; fi
 }
+python3() {
+  [[ $1 == */authcheck.py && $2 == test-container && $3 == old ]] || return 1
+  ((checks+=1))
+  [[ $scenario != preauth && ( $scenario != postauth || $running != new ) ]]
+}
 docker() {
   case "$1 $2" in
     'compose config') echo "${CADDY_CANDIDATE:-caddy-remnawave:active}" ;;
@@ -40,20 +45,25 @@ docker() {
     *) echo "Unexpected command: $*" >&2; return 2 ;;
   esac
 }
-for scenario in same success baseline invalid rollback rejected; do
+for scenario in same success baseline invalid rollback rejected preauth postauth; do
   (
-    active_id=old running=old candidate=new starts=0 bad_id=none saved=none
+    active_id=old running=old candidate=new starts=0 checks=0 bad_id=none saved=none
     expected_status=1 expected_starts=0 expected=old
     case $scenario in
       same) candidate=old; expected_status=0 ;;
       success) expected_status=0; expected_starts=1; expected=new ;;
-      rollback) expected_starts=2 ;;
+      rollback|postauth) expected_starts=2 ;;
       rejected) bad_id=new ;;
     esac
     trap 'status=$?; trap - EXIT; set -e
       [[ $status == "$expected_status" && $starts == "$expected_starts" && $running == "$expected" && $active_id == "$expected" ]] || exit 1
       if ((starts)); then [[ $saved == old ]] || exit 1; fi
-      if [[ $scenario == rollback ]]; then [[ $bad_id == new ]] || exit 1; fi
+      case "$scenario" in
+        preauth) [[ $checks == 1 ]] || exit 1 ;;
+        postauth) [[ $checks == 3 && $bad_id == new ]] || exit 1 ;;
+        success) [[ $checks == 2 ]] || exit 1 ;;
+        rollback) [[ $bad_id == new ]] || exit 1 ;;
+      esac
       echo "PASS: $scenario" >&2; exit 0' EXIT
     source "$script"
   )
