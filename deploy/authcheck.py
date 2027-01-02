@@ -11,7 +11,7 @@ import sys
 import time
 from contextlib import contextmanager
 from http.cookies import SimpleCookie
-from urllib.parse import urlencode, urlsplit, urljoin
+from urllib.parse import urlencode, urljoin, urlsplit
 
 
 def check(ok):
@@ -182,7 +182,7 @@ def request(
         "sh",
         "-c",
         "(cat; sleep 1) | nc -w 5 127.0.0.1 8080"
-        if body or "/sandbox" in path
+        if body or "/sandbox" in path or headers
         else "nc -w 5 127.0.0.1 8080",
         data="\r\n".join(lines).encode() + body,
     )
