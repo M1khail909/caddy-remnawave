@@ -11,6 +11,7 @@ import sys
 import time
 from contextlib import contextmanager
 from http.cookies import SimpleCookie
+from urllib.parse import urlencode, urlsplit, urljoin
 
 
 def check(ok):
@@ -116,34 +117,13 @@ def sandbox(image, config, password, database):
             "-e",
             "AUTH_TOKEN_LIFETIME=3600",
             name,
-            "sh",
-            "-c",
-            "exec caddy run --config /tmp/Caddyfile 2>/tmp/events",
+            "caddy",
+            "run",
+            "--config",
+            "/tmp/Caddyfile",
             env={**os.environ, "AUTHP_ADMIN_SECRET": password},
         )
-        try:
-            yield name
-        except Exception:
-            events = docker("exec", name, "cat", "/tmp/events")
-            for line in events.splitlines():
-                if b'"level":"warn"' in line or b'"level":"error"' in line:
-                    details = json.loads(line)
-                    for label in (
-                        "failed to issue tokens",
-                        "context canceled",
-                        "failed to sign",
-                        "unauthorized",
-                        "invalid origin",
-                        "access denied",
-                        "password",
-                        "failed to parse",
-                        "invalid session",
-                        "invalid user",
-                        "context deadline exceeded",
-                    ):
-                        if label in str(details).lower():
-                            print("diagnostic", label, file=sys.stderr)
-            raise
+        yield name
     finally:
         docker("rm", "-f", "-v", name)
 
@@ -156,7 +136,16 @@ class ResponseStream:
         return io.BytesIO(self.data)
 
 
-def request(container, path, *, payload=None, cookies=None, headers=None):
+def request(
+    container,
+    path,
+    *,
+    payload=None,
+    cookies=None,
+    headers=None,
+    form=False,
+    redirects=None,
+):
     fields = {
         "Host": "panel.example.test",
         "Connection": "close",
@@ -165,11 +154,13 @@ def request(container, path, *, payload=None, cookies=None, headers=None):
     }
     body = b""
     if payload is not None:
-        body = json.dumps(payload).encode()
+        body = urlencode(payload).encode() if form else json.dumps(payload).encode()
         fields.update(
             {
-                "Content-Type": "application/json",
-                "Accept": "application/json",
+                "Content-Type": "application/x-www-form-urlencoded"
+                if form
+                else "application/json",
+                "Accept": "text/html" if form else "application/json",
                 "Origin": "http://panel.example.test",
                 "Content-Length": str(len(body)),
             }
@@ -190,7 +181,9 @@ def request(container, path, *, payload=None, cookies=None, headers=None):
         container,
         "sh",
         "-c",
-        "(cat; sleep 1) | nc -w 5 127.0.0.1 8080" if body else "nc -w 5 127.0.0.1 8080",
+        "(cat; sleep 1) | nc -w 5 127.0.0.1 8080"
+        if body or "/sandbox" in path
+        else "nc -w 5 127.0.0.1 8080",
         data="\r\n".join(lines).encode() + body,
     )
     response = http.client.HTTPResponse(ResponseStream(raw))
@@ -198,7 +191,14 @@ def request(container, path, *, payload=None, cookies=None, headers=None):
     if cookies is not None:
         for value in response.headers.get_all("Set-Cookie", []):
             cookies.load(value)
-    print("Probe", path, response.status, file=sys.stderr)
+    if redirects is not None:
+        redirects.append(response.getheader("Location", ""))
+    print(
+        "Probe",
+        "sandbox" if "sandbox" in path else path,
+        response.status,
+        file=sys.stderr,
+    )
     return response.status, response.read()
 
 
@@ -221,21 +221,28 @@ def exercise(container, password, api_key, enroll):
         check(code == 200)
         return json.loads(result)
 
-    identity = {"username": "operator", "realm": "local"}
-    challenge = post("/entry/login", identity)
-    check(challenge["next_challenge"] == "password")
-    result = post(
+    locations = []
+    code, _ = request(
+        container,
         "/entry/login",
-        {
-            **identity,
-            "sandbox_id": challenge["sandbox_id"],
-            "sandbox_secret": challenge["sandbox_secret"],
-            "challenge_kind": "password",
-            "challenge_response": password,
-        },
+        payload={"username": "operator", "realm": "local"},
+        cookies=cookies,
+        form=True,
+        redirects=locations,
     )
-    check(result.get("authenticated") is True)
-    cookies[result["access_token_name"]] = result["access_token"]
+    check(code == 303)
+    challenge = urlsplit(
+        urljoin("http://panel.example.test/entry/login", locations[0])
+    ).path
+    check(
+        challenge.startswith("/entry/sandbox")
+        and not any(ch.isspace() for ch in challenge)
+    )
+    code, _ = request(
+        container, challenge, payload={"secret": password}, cookies=cookies, form=True
+    )
+    check(code == 303)
+    check(request(container, challenge, cookies=cookies)[0] == 303)
     check(
         request(container, "/dashboard/home", cookies=cookies) == (200, b"protected-ui")
     )
