@@ -33,10 +33,7 @@ jobs:
           import sys, secrets, authcheck, install
           from pathlib import Path
           config = install.portal_config(Path('tests/edge.caddyfile').read_text())
-          authcheck.docker_source = authcheck.docker
-          authcheck.docker = lambda *a: config.encode()
-          probe = authcheck.probe_config('fixture')
-          authcheck.docker = authcheck.docker_source
+          probe = authcheck.probe_config(config)
           password = secrets.token_hex(16)
           with authcheck.sandbox(sys.argv[1], probe, password, None) as container:
               authcheck.exercise(container, password, secrets.token_hex(32), True)

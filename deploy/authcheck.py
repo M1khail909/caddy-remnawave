@@ -14,9 +14,13 @@ from http.cookies import SimpleCookie
 from urllib.parse import urlencode, urljoin, urlsplit
 
 
-def check(ok):
+class ProbeFailure(RuntimeError):
+    """Only fixed stage names may be reported."""
+
+
+def check(ok, stage="configuration"):
     if not ok:
-        raise RuntimeError("Probe failed")
+        raise ProbeFailure(stage)
 
 
 def docker(*args, data=None, env=None):
@@ -30,10 +34,9 @@ def docker(*args, data=None, env=None):
     ).stdout
 
 
-def probe_config(container):
+def probe_config(source):
     # Reuse the installed policy, login mount, header handling and ACL. Remove
     # public sites, certificates and upstreams. No production volumes are mounted.
-    source = docker("exec", container, "cat", "/etc/caddy/Caddyfile").decode()
     security = re.search(r"(?ms)^[ \t]+security \{.*?^[ \t]+\}[ \t]*\n\}", source)
     panel = re.search(r"(?ms)^https://\{\$REMNAWAVE_PANEL_DOMAIN\} \{(.*?^\})", source)
     check(security and panel)
@@ -90,7 +93,15 @@ def sandbox(image, config, password, database):
             "-c",
             "sleep 180",
         )
-        docker("exec", "-i", name, "sh", "-c", "cat >/tmp/Caddyfile", data=config)
+        docker(
+            "exec",
+            "-i",
+            name,
+            "sh",
+            "-c",
+            "mkfifo /tmp/request && cat >/tmp/Caddyfile",
+            data=config,
+        )
         if database:
             docker(
                 "exec",
@@ -181,9 +192,9 @@ def request(
         container,
         "sh",
         "-c",
-        "(cat; sleep 1) | nc -w 5 127.0.0.1 8080"
-        if body or "/sandbox" in path or headers
-        else "nc -w 5 127.0.0.1 8080",
+        # A writer stays open until the server closes this HTTP connection.
+        # Otherwise nc can cancel password or key validation on stdin EOF.
+        "exec 3<>/tmp/request; cat >&3; exec nc -w 8 127.0.0.1 8080 <&3",
         data="\r\n".join(lines).encode() + body,
     )
     response = http.client.HTTPResponse(ResponseStream(raw))
@@ -193,12 +204,6 @@ def request(
             cookies.load(value)
     if redirects is not None:
         redirects.append(response.getheader("Location", ""))
-    print(
-        "Probe",
-        "sandbox" if "sandbox" in path else path,
-        response.status,
-        file=sys.stderr,
-    )
     return response.status, response.read()
 
 
@@ -210,15 +215,13 @@ def exercise(container, password, api_key, enroll):
         except (subprocess.CalledProcessError, http.client.RemoteDisconnected):
             time.sleep(0.3)
     else:
-        raise RuntimeError("Portal unavailable")
-    check(status in (302, 303, 401, 403))
+        raise ProbeFailure("startup")
+    check(status in (302, 303, 401, 403), "anonymous UI")
     cookies = SimpleCookie()
 
     def post(path, payload):
         code, result = request(container, path, payload=payload, cookies=cookies)
-        if code != 200:
-            print("Synthetic POST", path, code, file=sys.stderr)
-        check(code == 200)
+        check(code == 200, "key enrollment")
         return json.loads(result)
 
     locations = []
@@ -230,7 +233,7 @@ def exercise(container, password, api_key, enroll):
         form=True,
         redirects=locations,
     )
-    check(code == 303)
+    check(code == 303, "login")
     challenge = urlsplit(
         urljoin("http://panel.example.test/entry/login", locations[0])
     ).path
@@ -241,36 +244,46 @@ def exercise(container, password, api_key, enroll):
     code, _ = request(
         container, challenge, payload={"secret": password}, cookies=cookies, form=True
     )
-    check(code == 303)
-    check(request(container, challenge, cookies=cookies)[0] == 303)
+    check(code == 303, "login")
+    check(request(container, challenge, cookies=cookies)[0] == 303, "session")
     check(
-        request(container, "/dashboard/home", cookies=cookies) == (200, b"protected-ui")
+        request(container, "/dashboard/home", cookies=cookies)
+        == (200, b"protected-ui"),
+        "dashboard",
     )
-    check(request(container, "/api/users", cookies=cookies) == (200, b"protected-api"))
+    check(
+        request(container, "/api/users", cookies=cookies) == (200, b"protected-api"),
+        "session API",
+    )
     for page in ("api-keys", "multi-factor-authenticators"):
         code, content = request(container, "/entry/profile/" + page, cookies=cookies)
-        check(code == 200 and b"/entry/profile/" in content)
-    if enroll:
-        created = post(
-            "/entry/api/profile",
-            {
-                "kind": "add_user_api_key",
-                "title": "MigrationCheck",
-                "description": "",
-                "content": api_key,
-            },
-        )
-        check(created.get("entry") == "Created")
+        check(code == 200 and b"/entry/profile/" in content, "profile")
+    new_key = api_key if enroll else secrets.token_hex(32)
+    created = post(
+        "/entry/api/profile",
+        {
+            "kind": "add_user_api_key",
+            "title": "MigrationCheck" if enroll else "UpgradeCheck",
+            "description": "",
+            "content": new_key,
+        },
+    )
+    check(created.get("entry") == "Created", "key enrollment")
     # Requests are intentionally made without a session cookie.
-    for realm in ("local", None):
+    cases = [(api_key, "local"), (api_key, None)]
+    if not enroll:
+        cases.append((new_key, "local"))
+    for credential, realm in cases:
         headers = {
-            "X-Api-Key": api_key,
+            "X-Api-Key": credential,
             "Authorization": "Bearer " + secrets.token_hex(24),
         }
         if realm:
             headers["X-Auth-Realm"] = realm
         check(
-            request(container, "/api/users", headers=headers) == (200, b"protected-api")
+            request(container, "/api/users", headers=headers)
+            == (200, b"protected-api"),
+            "key with realm" if realm else "legacy key",
         )
     for headers in (
         {},
@@ -278,7 +291,9 @@ def exercise(container, password, api_key, enroll):
         {"X-Api-Key": api_key, "X-Auth-Realm": "invalid"},
     ):
         check(
-            request(container, "/api/users", headers=headers)[0] in (302, 303, 401, 403)
+            request(container, "/api/users", headers=headers)[0]
+            in (302, 303, 401, 403),
+            "access denial",
         )
 
 
@@ -308,12 +323,14 @@ def live_gate(container):
         capture_output=True,
         timeout=10,
     )
-    check(response.stdout in (b"302", b"303", b"401", b"403"))
+    check(response.stdout in (b"302", b"303", b"401", b"403"), "live API")
 
 
 def main(container, current, target):
     live_gate(container)
-    config = probe_config(container)
+    config = probe_config(
+        docker("exec", container, "cat", "/etc/caddy/Caddyfile").decode()
+    )
     password, key = secrets.token_hex(16), secrets.token_hex(32)
     with sandbox(current, config, password, None) as old:
         exercise(old, password, key, True)
@@ -327,6 +344,9 @@ def main(container, current, target):
 if __name__ == "__main__":
     try:
         main(*sys.argv[1:])
+    except ProbeFailure as exc:
+        print("Auth check failed:", exc, file=sys.stderr)
+        sys.exit(1)
     except Exception as exc:  # noqa: BLE001 - never include private responses in logs
         trace = exc.__traceback__
         while (

@@ -710,8 +710,10 @@ def main():
                 "Update failed, restoring previous image",
             }
             for line in (result.stdout + "\n" + result.stderr).splitlines():
-                if line in messages or re.fullmatch(
-                    r"Auth check failed at line [0-9]+ [A-Za-z]+", line
+                if (
+                    line in messages
+                    or re.fullmatch("Auth check failed: [a-zA-Z ]{1,32}", line)
+                    or re.fullmatch(r"Auth check failed at line [0-9]+ [A-Za-z]+", line)
                 ):
                     print(line)
             require(
