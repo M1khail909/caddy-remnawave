@@ -82,6 +82,56 @@ def edit_compose(source):
     return text
 
 
+def portal_config(source):
+    prefix = "/{$REMNAWAVE_CUSTOM_LOGIN_ROUTE}/"
+    for old, new in (
+        ("settings/apikeys", "profile/api-keys"),
+        ("settings/mfa", "profile/multi-factor-authenticators"),
+    ):
+        source = source.replace(f'"{prefix}{old}"', f'"{prefix}{new}"')
+
+    # Only the single local realm in this policy can be inferred for older clients.
+    policies = re.findall(
+        r"(?m)^[ \t]*with api key auth portal [^ \t\n]+ realm ([^ \t\n]+)[ \t]*$",
+        source,
+    )
+    if policies != ["local"] or "@legacy_local_key" in source:
+        return source
+    route = re.compile(
+        r"(?m)^([ \t]+)route /api/\* \{[ \t]*\n"
+        r"([ \t]+)(authorize with [\w-]+)[ \t]*\n"
+        r"(?=[ \t]+import panel_backend[ \t]*$)"
+    )
+    if len(list(route.finditer(source))) != 1:
+        return source
+
+    def replace(match):
+        outer, inner, authorize = match.groups()
+        return (
+            outer
+            + "@legacy_local_key {\n"
+            + inner
+            + "header X-Api-Key *\n"
+            + inner
+            + "not header X-Auth-Realm *\n"
+            + outer
+            + "}\n"
+            + outer
+            + "route /api/* {\n"
+            + inner
+            + "request_header @legacy_local_key X-Auth-Realm local\n"
+            + inner
+            + authorize
+            + "\n"
+            + inner
+            + "request_header -X-Api-Key\n"
+            + inner
+            + "request_header -X-Auth-Realm\n"
+        )
+
+    return route.sub(replace, source)
+
+
 def edit_caddy(source):
     require(
         not re.search(
@@ -112,7 +162,7 @@ def edit_caddy(source):
         "        import panel_backend",
         2,
     )
-    return edit_subscription(source, sub)
+    return edit_subscription(portal_config(source), sub)
 
 
 def edit_subscription(source, template):
@@ -407,6 +457,84 @@ def rollback(meta):
     print("Исходный Caddy восстановлен. HTTPS проверен.")
 
 
+def validate_candidate(path, new, env, target):
+    keys = set(re.findall(r"\{\$([A-Za-z0-9_]+)", new)) | {
+        "AUTHP_ADMIN_USER",
+        "AUTHP_ADMIN_EMAIL",
+        "AUTHP_ADMIN_SECRET",
+    }
+    passed = {k: v for k, v in env.items() if k in keys and v is not None}
+    args = [v for k in passed for v in ("-e", k)]
+    run(
+        "docker",
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--tmpfs",
+        "/data",
+        "--tmpfs",
+        "/config",
+        "-v",
+        str(path) + ":/etc/caddy/Caddyfile:ro",
+        *args,
+        target,
+        "caddy",
+        "validate",
+        "--config",
+        "/etc/caddy/Caddyfile",
+        env={**os.environ, **passed},
+    )
+
+
+def repair_portal(meta):
+    base = Path(meta["backup"])
+    path = Path(meta["caddy"])
+    previous = path.read_bytes()
+    snapshot = base / "caddy.new"
+    require(
+        path.is_file()
+        and not path.is_symlink()
+        and previous == snapshot.read_bytes()
+        and Path(meta["compose"]).read_bytes() == (base / "compose.new").read_bytes(),
+        "После установки конфигурация изменилась. Автоматическая правка отменена.",
+    )
+    require(
+        run("docker", "exec", NAME, "cat", "/etc/caddy/Caddyfile")
+        == previous.decode().strip(),
+        "Рабочий Caddyfile отличается от файла на диске.",
+    )
+    target = run("docker", "image", "inspect", "-f", "{{.Id}}", ACTIVE)
+    verify(meta, target)
+    fixed = portal_config(previous.decode())
+    if fixed.encode() == previous:
+        print("Нет подходящих изменений. Caddy не перезапускался.")
+        return
+    env = rendered(meta["compose"])["services"][meta["service"]].get("environment", {})
+    check_environment(env)
+    candidate = base / "caddy.portal"
+    atomic(candidate, fixed.encode())
+    validate_candidate(candidate, fixed, env, target)
+    require(path.read_bytes() == previous, "Caddyfile изменён во время проверки.")
+    atomic(base / "caddy.before-portal", previous)
+    print(
+        "Обновление ссылок портала и совместимости API. Перезапускается только Caddy.",
+        flush=True,
+    )
+    try:
+        atomic(path, fixed.encode())
+        activate(meta, target)
+        atomic(snapshot, fixed.encode())
+    except (Exception, KeyboardInterrupt):
+        atomic(path, previous)
+        atomic(snapshot, previous)
+        activate(meta, target)
+        raise
+    print(
+        "Конфигурация портала обновлена, HTTPS проверен. Проверьте вход и приложения."
+    )
+
+
 def install():
     kind = scheduler()
     meta = inspect_service()
@@ -452,33 +580,7 @@ def install():
     )
     run("docker", "pull", RELEASE, timeout=600)
     target = run("docker", "image", "inspect", "-f", "{{.Id}}", RELEASE)
-    keys = set(re.findall(r"\{\$([A-Za-z0-9_]+)", new)) | {
-        "AUTHP_ADMIN_USER",
-        "AUTHP_ADMIN_EMAIL",
-        "AUTHP_ADMIN_SECRET",
-    }
-    passed = {k: v for k, v in env.items() if k in keys and v is not None}
-    args = [v for k in passed for v in ("-e", k)]
-    run(
-        "docker",
-        "run",
-        "--rm",
-        "--network",
-        "none",
-        "--tmpfs",
-        "/data",
-        "--tmpfs",
-        "/config",
-        "-v",
-        str(base / "caddy.new") + ":/etc/caddy/Caddyfile:ro",
-        *args,
-        target,
-        "caddy",
-        "validate",
-        "--config",
-        "/etc/caddy/Caddyfile",
-        env={**os.environ, **passed},
-    )
+    validate_candidate(base / "caddy.new", new, env, target)
     print("3/4 Сохранение образа и копирование /data...", flush=True)
     run("docker", "tag", meta["old"], meta["saved"])
     run("docker", "cp", NAME + ":/data", base / "data", timeout=600)
@@ -508,8 +610,8 @@ def install():
 def main():
     mode = sys.argv[1:] or ["install"]
     require(
-        mode in (["install"], ["rollback"], ["update"]),
-        "Допустимы install, rollback, update.",
+        mode in (["install"], ["rollback"], ["update"], ["repair-portal"]),
+        "Допустимы install, rollback, update, repair-portal.",
     )
     require(
         os.geteuid() == 0 and sys.platform == "linux", "Запустите от root на Linux."
@@ -542,6 +644,9 @@ def main():
             meta["status"] == "installed",
             "Незавершённое переключение. Выполните install.py rollback.",
         )
+        if mode == ["repair-portal"]:
+            repair_portal(meta)
+            return
         if mode == ["update"]:
             service = rendered(meta["compose"])["services"][meta["service"]]
             check_environment(service.get("environment", {}))

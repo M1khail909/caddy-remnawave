@@ -2,7 +2,7 @@ name: Check deployed proxy rules
 on:
   workflow_dispatch:
   push:
-    branches: [test/proxy-limits, feat/one-command-install, feat/github-installer, fix/subscription-proxy-options, main]
+    branches: [test/proxy-limits, feat/one-command-install, feat/github-installer, fix/subscription-proxy-options, fix/portal-compatibility, main]
     paths: ['deploy/**', '.github/workflows/check-proxy.yml']
 
 permissions:
@@ -26,8 +26,16 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}:2.11.9-r5.1"
           docker pull "$image"
           echo "IMAGE=$image" >> "$GITHUB_ENV"
+      - name: Build ephemeral legacy credential fixture
+        if: matrix.layout == 'external'
+        run: |
+          cp deploy/tests/issue-test-key.go "$RUNNER_TEMP/"
+          cd "$RUNNER_TEMP"
+          go mod init example.test/migration
+          go get github.com/greenpau/go-authcrunch/pkg/identity@v1.0.50
+          go build issue-test-key.go
       - name: Verify installer, failure recovery and manual rollback
-        run: sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" bash deploy/tests/install.sh "$IMAGE" "${{ matrix.layout }}"
+        run: sudo env RUNNER_TEMP="$RUNNER_TEMP" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" bash deploy/tests/install.sh "$IMAGE" "${{ matrix.layout }}"
       - name: Test panel, API and subscription limits
         if: matrix.layout == 'shared'
         run: bash deploy/tests/check.sh "$IMAGE"

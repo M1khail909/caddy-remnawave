@@ -14,7 +14,13 @@ AUTHP_ADMIN_SECRET=$(openssl rand -hex 14)
 export AUTHP_ADMIN_SECRET
 args=(-v "$tmp/Caddyfile:/etc/caddy/Caddyfile:ro" -e AUTHP_ADMIN_USER -e AUTHP_ADMIN_EMAIL -e AUTHP_ADMIN_SECRET
       -e REMNAWAVE_PANEL_DOMAIN=panel.example.test -e AUTH_TOKEN_LIFETIME=3600 -e REMNAWAVE_CUSTOM_LOGIN_ROUTE=entry)
-cp deploy/tests/edge.caddyfile "$tmp/Caddyfile"
+PYTHONDONTWRITEBYTECODE=1 python3 - "$tmp/Caddyfile" <<'PY'
+from pathlib import Path
+import sys
+sys.path.insert(0, "deploy")
+from install import portal_config
+Path(sys.argv[1]).write_text(portal_config(Path("deploy/tests/edge.caddyfile").read_text()))
+PY
 docker run --rm --network none "${args[@]}" "$image" caddy validate --config /etc/caddy/Caddyfile
 
 # Exercise the same handlers on loopback with isolated dummy backends and no ACME.
@@ -40,7 +46,14 @@ for attempt in {1..20}; do
   if curl -sf --max-time 2 -o /dev/null "http://$addr/"; then break; fi
   sleep 1
 done
-python3 tests/login.py "$addr"
+python3 - "$addr" <<'PY'
+import runpy
+session = runpy.run_path("tests/login.py")
+for path in ("/entry/profile/api-keys", "/entry/profile/multi-factor-authenticators"):
+    if b'/entry/profile/' not in session["request"](path):
+        raise SystemExit("Profile page did not preserve the portal mount")
+print("Portal API keys and MFA pages passed")
+PY
 docker restart "$container" >/dev/null
 addr=127.0.0.1:8080
 for attempt in {1..20}; do

@@ -2,6 +2,10 @@
 # Release-specific download and checksum. Run the complete script as root.
 set -euo pipefail
 umask 077
+if [[ $# != 0 && ( $# != 1 || $1 != repair-portal ) ]]; then
+  echo 'Допустим только дополнительный аргумент repair-portal.' >&2
+  exit 1
+fi
 if [[ $EUID -ne 0 || $(uname -s) != Linux || $(uname -m) != x86_64 ]]; then
   echo 'Запустите от root на Linux x86_64.' >&2
   exit 1
@@ -16,4 +20,4 @@ url='https://github.com/M1khail909/caddy-remnawave/releases/download/@VERSION@/c
 curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --connect-timeout 15 --max-time 120 -o "$archive" "$url"
 printf '%s  %s\n' '@SHA256@' "$archive" | sha256sum --check -
 tar -xzf "$archive"
-/usr/bin/python3 caddy-install/install.py
+/usr/bin/python3 caddy-install/install.py "$@"

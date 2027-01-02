@@ -28,6 +28,10 @@ if sys.argv[2] == 'external':
 s = s[:s.index("sub.example.test {")] + "sub.example.test {\n    encode\n" + proxy + "\n}\n" + s[s.index('blog.example.test {'):]
 Path(sys.argv[1]).write_text(s.replace('{\n','{\n    local_certs\n    skip_install_trust\n',1))
 PY
+cp deploy/limits.conf "$project/clean-limits"
+if [[ $layout == external ]]; then
+  cp "$RUNNER_TEMP/issue-test-key" "$project/"
+fi
 cd "$project"
 if [[ $layout == external ]]; then
   mkdir html
@@ -80,6 +84,25 @@ for i in {1..20}; do
   if docker cp remnawave-caddy:/data/caddy/pki/authorities/local/root.crt ./root.crt 2>/dev/null; then break; fi
 done
 [[ -s root.crt ]]
+if [[ $layout == external ]]; then
+  db='remnawave-caddy:/data/.local/caddy/users.json'
+  docker cp "$db" users.json
+  ./issue-test-key
+  docker cp users.json "$db"
+  docker restart remnawave-caddy >/dev/null
+  docker run -d --name remnawave --network remnawave-network "$image" caddy respond --listen :3000 protected
+  sleep 2
+  check_key() {
+    local expected=$1 realm=$2 code
+    code=$(printf 'X-Api-Key: %s\nAuthorization: Bearer %s\n%s\n' "$(cat test.key)" "$(openssl rand -hex 24)" "$realm" |
+      curl -sS --max-time 5 --resolve panel.example.test:443:127.0.0.1 \
+      -H @- \
+      -o /dev/null -w '%{http_code}' https://panel.example.test/api/ping)
+    echo "Synthetic API check: $code (expected $expected)"
+    [[ $code == "$expected" ]]
+  }
+  check_key 200 ''
+fi
 other=$(other_id)
 original=$(docker inspect -f '{{.Image}}' remnawave-caddy)
 state=/var/lib/caddy-remnawave
@@ -120,7 +143,28 @@ id=$(docker compose ps -q "$service")
 if CORRUPT=1 bash install.sh; then exit 1; fi
 [[ $(docker compose ps -q "$service") == "$id" ]]
 check_original
-bash install.sh
+if [[ $layout == external ]]; then
+  # Emulate the preceding installer on the configured proxy layout.
+  sed -i 's/edit_subscription(portal_config(source), sub)/edit_subscription(source, sub)/' "$dir/caddy-install/install.py"
+  cp "$project/clean-limits" "$dir/caddy-install/limits.conf"
+  python3 "$dir/caddy-install/install.py"
+  grep -q 'settings/apikeys' Caddyfile
+  check_key 302 ''
+  check_key 200 'X-Auth-Realm: local'
+  bash install.sh repair-portal
+  check_key 200 ''
+  check_key 200 'X-Auth-Realm: local'
+  check_key 302 'X-Auth-Realm: unknown'
+  [[ $(printf 'X-Api-Key: %s\n' "$(openssl rand -hex 32)" | curl -sS --resolve panel.example.test:443:127.0.0.1 -H @- -o /dev/null -w '%{http_code}' https://panel.example.test/api/ping) != 200 ]]
+else
+  bash install.sh
+fi
+grep -q '/profile/api-keys' Caddyfile
+grep -q '/profile/multi-factor-authenticators' Caddyfile
+grep -q 'request_header @legacy_local_key X-Auth-Realm local' Caddyfile
+id=$(docker compose ps -q "$service")
+bash install.sh repair-portal
+[[ $(docker compose ps -q "$service") == "$id" ]]
 unset -f curl
 [[ $(grep -c 'zone subscription {' Caddyfile) == 1 ]]
 [[ $(grep -c 'zone subscription_total {' Caddyfile) == 1 ]]
