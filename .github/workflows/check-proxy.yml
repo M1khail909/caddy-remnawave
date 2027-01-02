@@ -2,7 +2,7 @@ name: Check deployed proxy rules
 on:
   workflow_dispatch:
   push:
-    branches: [test/proxy-limits, feat/one-command-install, feat/github-installer, main]
+    branches: [test/proxy-limits, feat/one-command-install, feat/github-installer, fix/subscription-proxy-options, main]
     paths: ['deploy/**', '.github/workflows/check-proxy.yml']
 
 permissions:

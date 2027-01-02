@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 from pathlib import Path
 
@@ -111,15 +112,58 @@ def edit_caddy(source):
         "        import panel_backend",
         2,
     )
+    return edit_subscription(source, sub)
+
+
+def edit_subscription(source, template):
+    upstream = "reverse_proxy remnawave-subscription-middleware:80"
+    # Match a whole top-level site, never just a prefix ending at a nested brace.
     site = re.compile(
-        r"^(?:https://)?([a-zA-Z0-9.-]+)[ \t]*\{[ \t]*\n"
-        r"([ \t]+encode[ \t]*\n[ \t]+reverse_proxy remnawave-subscription-middleware:80[ \t]*)\n\}",
+        r"^(?:https://)?(?P<host>[a-zA-Z0-9.-]+)[ \t]*\{[ \t]*(?:#[^\n]*)?\n"
+        r"(?P<body>(?:[ \t][^\n]*\n|\n)+)^\}[ \t]*(?:#[^\n]*)?$",
         re.MULTILINE,
     )
-    matches = list(site.finditer(source))
-    require(len(matches) == 1, "Не найден однозначный блок middleware подписок.")
-    m = matches[0]
-    return source[: m.start(2)] + sub + source[m.end(2) :], m[1]
+    targets = list(
+        re.finditer(
+            r"^[ \t]*reverse_proxy[ \t]+remnawave-subscription-middleware:80(?=[ \t]|$)",
+            source,
+            re.MULTILINE,
+        )
+    )
+    require(
+        len(targets) == 1,
+        f"Ожидался один reverse_proxy к middleware подписок, найдено: {len(targets)}.",
+    )
+    pos = targets[0].start()
+    match = next(
+        (m for m in site.finditer(source) if m.start("body") <= pos < m.end("body")),
+        None,
+    )
+    require(
+        match,
+        "Для middleware нужен отдельный домен подписок с закрывающей скобкой без отступа.",
+    )
+    body = match["body"]
+    lines = [" ".join(line.partition("#")[0].split()) for line in body.splitlines()]
+    directives = "\n".join(filter(None, lines))
+    if directives != "encode\n" + upstream:
+        # Preserve explicitly configured concurrency and timeouts verbatim.
+        configured = (
+            "encode\n" + re.escape(upstream) + r" \{\n"
+            r"unhealthy_request_count [1-9][0-9]*\n"
+            r"transport http \{\ndial_timeout [0-9]+(?:ms|s|m)\n"
+            r"response_header_timeout [0-9]+(?:ms|s|m)\n\}\n\}"
+        )
+        require(
+            re.fullmatch(configured, directives),
+            "Неподдерживаемые директивы в блоке подписок. Caddyfile не изменён.",
+        )
+        prefix, separator, _ = template.partition("\n        encode\n")
+        require(separator, "Не найден encode в шаблоне подписок.")
+        template = prefix + "\n" + textwrap.indent(body, "    ") + "    }"
+    return source[: match.start("body")] + template + "\n" + source[
+        match.end("body") :
+    ], match["host"]
 
 
 def scheduler():

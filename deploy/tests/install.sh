@@ -8,14 +8,24 @@ project=$(mktemp -d)
 layout=${2:-shared}
 cp deploy/tests/external.yml "$project/external.yml"
 bash deploy/bundle.sh installer-0.1 "$project"
-python3 - "$project/Caddyfile" <<'PY'
+python3 - "$project/Caddyfile" "$layout" <<'PY'
 from pathlib import Path
 import sys
 s = Path("deploy/tests/edge.caddyfile").read_text()
 s = s.replace("    order rate_limit first\n", "").replace("    log default {\n        exclude http.handlers.rate_limit\n    }\n", "")
 s = s[:s.index("(panel_backend)")] + "https://{$REMNAWAVE_PANEL_DOMAIN} {\n" + s[s.index("    encode\n    @login_path"):]
 s = s.replace('import panel_backend', 'reverse_proxy http://remnawave:3000')
-s = s[:s.index("sub.example.test {")] + "sub.example.test {\n    encode\n    reverse_proxy remnawave-subscription-middleware:80\n}\n" + s[s.index('blog.example.test {'):]
+proxy = "    reverse_proxy remnawave-subscription-middleware:80"
+if sys.argv[2] == 'external':
+    proxy = "\n" + proxy + """ {
+        unhealthy_request_count 100
+
+        transport http {
+            dial_timeout 3s
+            response_header_timeout 10s
+        }
+    }"""
+s = s[:s.index("sub.example.test {")] + "sub.example.test {\n    encode\n" + proxy + "\n}\n" + s[s.index('blog.example.test {'):]
 Path(sys.argv[1]).write_text(s.replace('{\n','{\n    local_certs\n    skip_install_trust\n',1))
 PY
 cd "$project"
@@ -92,7 +102,7 @@ if AUTHP_ADMIN_SECRET=$(openssl rand -hex 14) python3 "$dir/caddy-install/instal
 if [[ $layout == external ]]; then cp compose.orig "$file"; fi
 cmp "$file" compose.orig
 cmp Caddyfile Caddyfile.orig
-sed -i 's/remnawave-subscription-middleware:80/127.0.0.1:65530/' "$dir/caddy-install/limits.conf"
+sed -i '/^    route {$/a\        respond 503' "$dir/caddy-install/limits.conf"
 if python3 "$dir/caddy-install/install.py"; then exit 1; fi
 check_original
 # Mock only the bootstrap download. Reject a corrupt bundle before execution.
@@ -112,6 +122,14 @@ if CORRUPT=1 bash install.sh; then exit 1; fi
 check_original
 bash install.sh
 unset -f curl
+[[ $(grep -c 'zone subscription {' Caddyfile) == 1 ]]
+[[ $(grep -c 'zone subscription_total {' Caddyfile) == 1 ]]
+[[ $(grep -c 'reverse_proxy remnawave-subscription-middleware:80' Caddyfile) == 1 ]]
+if [[ $layout == external ]]; then
+  grep -q 'unhealthy_request_count 100$' Caddyfile
+  grep -q 'dial_timeout 3s$' Caddyfile
+  grep -q 'response_header_timeout 10s$' Caddyfile
+fi
 [[ -s /etc/cron.d/caddy-remnawave || -s /etc/systemd/system/caddy-remnawave-update.timer ]]
 [[ $(docker inspect -f '{{.Image}}' remnawave-caddy) == "$(docker image inspect -f '{{.Id}}' "$image")" ]]
 [[ $(other_id) == "$other" ]]
