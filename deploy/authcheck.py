@@ -116,13 +116,34 @@ def sandbox(image, config, password, database):
             "-e",
             "AUTH_TOKEN_LIFETIME=3600",
             name,
-            "caddy",
-            "run",
-            "--config",
-            "/tmp/Caddyfile",
+            "sh",
+            "-c",
+            "exec caddy run --config /tmp/Caddyfile 2>/tmp/events",
             env={**os.environ, "AUTHP_ADMIN_SECRET": password},
         )
-        yield name
+        try:
+            yield name
+        except Exception:
+            events = docker("exec", name, "cat", "/tmp/events")
+            for line in events.splitlines():
+                if b'"level":"warn"' in line or b'"level":"error"' in line:
+                    details = json.loads(line)
+                    for label in (
+                        "failed to issue tokens",
+                        "context canceled",
+                        "failed to sign",
+                        "unauthorized",
+                        "invalid origin",
+                        "access denied",
+                        "password",
+                        "failed to parse",
+                        "invalid session",
+                        "invalid user",
+                        "context deadline exceeded",
+                    ):
+                        if label in str(details).lower():
+                            print("diagnostic", label, file=sys.stderr)
+            raise
     finally:
         docker("rm", "-f", "-v", name)
 
@@ -163,35 +184,15 @@ def request(container, path, *, payload=None, cookies=None, headers=None):
         "",
     ]
     # stdin only: no password, key or session value in argv or the Docker logs.
-    # Keep stdin open until Caddy finishes. An early TCP half-close from nc
-    # cancels the HTTP request context while the portal is issuing a session.
-    with subprocess.Popen(
-        [
-            "docker",
-            "exec",
-            "-i",
-            container,
-            "nc",
-            "-w",
-            "5",
-            "127.0.0.1",
-            "8080",
-        ],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-    ) as proc:
-        with proc.stdin as writer:
-            proc.stdin = None
-            try:
-                writer.write("\r\n".join(lines).encode() + body)
-                writer.flush()
-                raw, _ = proc.communicate(timeout=10)
-            except BaseException:
-                proc.kill()
-                raise
-            if proc.returncode:
-                raise subprocess.CalledProcessError(proc.returncode, "portal request")
+    raw = docker(
+        "exec",
+        "-i",
+        container,
+        "sh",
+        "-c",
+        "(cat; sleep 1) | nc -w 5 127.0.0.1 8080" if body else "nc -w 5 127.0.0.1 8080",
+        data="\r\n".join(lines).encode() + body,
+    )
     response = http.client.HTTPResponse(ResponseStream(raw))
     response.begin()
     if cookies is not None:
