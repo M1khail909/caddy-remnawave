@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Run from the Caddy Compose project. Opt in by using the local :active tag.
 set -euo pipefail
+mode=${1:-update}
+[[ $mode == update || $mode == previous ]] || exit 2
 service=${CADDY_SERVICE:-remnawave-caddy}
 state=${CADDY_STATE_DIR:-.}
 tools=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -11,6 +13,9 @@ rejected=caddy-remnawave:rejected
 exec 9>"$state/.caddy-update.lock"
 flock -n 9 || exit 0
 
+cleanup_images() {
+  python3 "$tools/maintenance.py" "$1" || echo 'Очистка завершена не полностью.' >&2
+}
 image_id() { docker image inspect --format '{{.Id}}' "$1"; }
 probe() {
   local host expected code count=0
@@ -49,13 +54,27 @@ container=$(docker compose ps -q "$service")
 old=$(image_id "$active")
 [[ -n $old && $(docker inspect -f '{{.Image}}' "$container") == "$old" ]] || exit 1
 probe || { echo 'Baseline HTTPS checks failed, keeping current version'; exit 1; }
-docker pull "$repo:latest"
-new=$(image_id "$repo:latest")
-[[ -n $new ]] || exit 1
-if [[ $new == "$old" ]]; then echo 'Already up to date'; exit 0; fi
-if [[ $new == "$(image_id "$rejected" 2>/dev/null || true)" ]]; then echo 'Previously rejected image'; exit 1; fi
-
-export CADDY_CANDIDATE="$repo:latest"
+prior=$(image_id "$backup" 2>/dev/null || true)
+blocked=$(image_id "$rejected" 2>/dev/null || true)
+if [[ $mode == previous ]]; then
+  if [[ -z $prior || $prior == "$old" || $prior == "$blocked" ]]; then
+    echo 'Предыдущая сборка недоступна для отката.' >&2
+    exit 1
+  fi
+  new=$prior
+  export CADDY_CANDIDATE="$backup"
+else
+  docker pull "$repo:latest"
+  new=$(image_id "$repo:latest")
+  [[ -n $new ]] || exit 1
+  if [[ $new == "$old" ]]; then
+    echo 'Already up to date'
+    cleanup_images idle
+    exit 0
+  fi
+  if [[ $new == "$blocked" ]]; then echo 'Previously rejected image'; exit 1; fi
+  export CADDY_CANDIDATE="$repo:latest"
+fi
 [[ $(docker compose config --images "$service") == "$CADDY_CANDIDATE" ]] || { echo 'Missing candidate substitution'; exit 1; }
 docker compose run --rm --no-deps --pull never "$service" caddy adapt --config /etc/caddy/Caddyfile >/dev/null
 unset CADDY_CANDIDATE
@@ -64,10 +83,21 @@ if ! auth_check "$old" "$new"; then
   exit 1
 fi
 docker tag "$old" "$backup"
-if activate "$new" && auth_check "$new" "$new"; then echo 'HTTPS checks passed'; exit 0; fi
+if activate "$new" && auth_check "$new" "$new"; then
+  echo 'HTTPS checks passed'
+  if [[ $mode == previous ]]; then
+    docker tag "$old" "$rejected"
+    echo 'Предыдущая сборка восстановлена.'
+    cleanup_images idle
+  else
+    cleanup_images updated
+  fi
+  exit 0
+fi
 echo 'Update failed, restoring previous image' >&2
 if activate "$old"; then
   docker tag "$new" "$rejected"
+  if [[ -n $prior && $prior != "$new" ]]; then docker tag "$prior" "$backup"; fi
   echo 'Previous image restored' >&2
   auth_check "$old" "$old" || echo 'Restored image auth checks failed' >&2
 else

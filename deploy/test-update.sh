@@ -13,6 +13,7 @@ curl() {
   if [[ ${!#} == https://panel.example.test/ ]]; then echo 302; else echo 404; fi
 }
 python3() {
+  if [[ $1 == */maintenance.py ]]; then ((cleaned+=1)); return 0; fi
   [[ $1 == */authcheck.py && $2 == test-container && $3 == old ]] || return 1
   ((checks+=1))
   [[ $scenario != preauth && ( $scenario != postauth || $running != new ) ]]
@@ -47,7 +48,7 @@ docker() {
 }
 for scenario in same success baseline invalid rollback rejected preauth postauth; do
   (
-    active_id=old running=old candidate=new starts=0 checks=0 bad_id=none saved=none
+    active_id=old running=old candidate=new starts=0 checks=0 cleaned=0 bad_id=none saved=none
     expected_status=1 expected_starts=0 expected=old
     case $scenario in
       same) candidate=old; expected_status=0 ;;
@@ -58,6 +59,7 @@ for scenario in same success baseline invalid rollback rejected preauth postauth
     trap 'status=$?; trap - EXIT; set -e
       [[ $status == "$expected_status" && $starts == "$expected_starts" && $running == "$expected" && $active_id == "$expected" ]] || exit 1
       if ((starts)); then [[ $saved == old ]] || exit 1; fi
+      if [[ $expected_status == 0 ]]; then [[ $cleaned == 1 ]] || exit 1; else [[ $cleaned == 0 ]] || exit 1; fi
       case "$scenario" in
         preauth) [[ $checks == 1 ]] || exit 1 ;;
         postauth) [[ $checks == 3 && $bad_id == new ]] || exit 1 ;;

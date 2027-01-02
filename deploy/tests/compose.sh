@@ -6,7 +6,7 @@ export AUTHP_ADMIN_USER=operator AUTHP_ADMIN_EMAIL=operator@example.test
 AUTHP_ADMIN_SECRET=$(openssl rand -hex 14)
 export AUTHP_ADMIN_SECRET
 project=$(mktemp -d)
-cp deploy/{probes,update}.sh deploy/authcheck.py "$project/"
+cp deploy/{probes,update}.sh deploy/authcheck.py deploy/maintenance.py "$project/"
 PYTHONDONTWRITEBYTECODE=1 python3 - "$project/fixture" <<'PY'
 from pathlib import Path
 import sys
@@ -79,3 +79,9 @@ docker image rm caddy-remnawave:rejected
 bash update.sh
 bash probes.sh
 [[ $(docker image inspect -f '{{.Id}}' "$TEST_IMAGE") == "$(docker inspect -f '{{.Image}}' "$(docker compose ps -q remnawave-caddy)")" ]]
+# Image-only rollback must restore the previous image and block automatic reinstallation.
+bash update.sh previous
+[[ $(docker inspect -f '{{.Image}}' "$(docker compose ps -q remnawave-caddy)") == "$original" ]]
+[[ $(docker image inspect -f '{{.Id}}' caddy-remnawave:rejected) == "$(docker image inspect -f '{{.Id}}' "$TEST_IMAGE")" ]]
+if bash update.sh; then exit 1; fi
+bash probes.sh

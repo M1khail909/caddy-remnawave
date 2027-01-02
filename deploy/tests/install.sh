@@ -6,6 +6,7 @@ set -euo pipefail
 image=${1:?missing image}
 project=$(mktemp -d)
 layout=${2:-shared}
+cp deploy/tests/maintenance.sh "$project/"
 cp deploy/tests/external.yml "$project/external.yml"
 bash deploy/bundle.sh installer-0.1 "$project"
 python3 - "$project/Caddyfile" "$layout" <<'PY'
@@ -170,6 +171,7 @@ bash install.sh upgrade-checks
 [[ $(docker compose ps -q "$service") == "$id" ]]
 cmp "$project/clean-limits" "$state/limits.conf"
 (cd / && python3 "$state/install.py" auth-check)
+bash maintenance.sh
 unset -f curl
 [[ $(grep -c 'zone subscription {' Caddyfile) == 1 ]]
 [[ $(grep -c 'zone subscription_total {' Caddyfile) == 1 ]]
@@ -187,5 +189,5 @@ python3 "$dir/caddy-install/install.py"
 [[ $(docker compose ps -q "$service") == "$id" ]]
 (cd / && python3 "$state/install.py" update)
 [[ $(other_id) == "$other" ]]
-(cd / && python3 "$state/install.py" rollback)
+printf '7\nYES\n' | caddy-menu
 check_original

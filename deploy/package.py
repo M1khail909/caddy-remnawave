@@ -13,6 +13,7 @@ with (
 ):
     for name in (
         "install.py",
+        "maintenance.py",
         "probes.sh",
         "update.sh",
         "limits.conf",

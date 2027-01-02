@@ -14,6 +14,8 @@ import textwrap
 import time
 from pathlib import Path
 
+import maintenance
+
 HERE = Path(__file__).resolve().parent
 STATE = Path("/var/lib/caddy-remnawave")
 RECORD = STATE / "installation.json"
@@ -214,6 +216,56 @@ def edit_subscription(source, template):
     return source[: match.start("body")] + template + "\n" + source[
         match.end("body") :
     ], match["host"]
+
+
+LAUNCHER = Path("/usr/local/bin/caddy-menu")
+LAUNCH = b"""#!/bin/sh
+if [ "$#" -eq 0 ]; then set -- menu; fi
+exec /usr/bin/python3 /var/lib/caddy-remnawave/install.py "$@"
+"""
+
+
+def check_launcher():
+    require(
+        not LAUNCHER.is_symlink()
+        and (
+            not LAUNCHER.exists()
+            or (LAUNCHER.is_file() and LAUNCHER.read_bytes() == LAUNCH)
+        ),
+        "Путь /usr/local/bin/caddy-menu уже занят другой программой.",
+    )
+
+
+def enable_menu():
+    check_launcher()
+    LAUNCHER.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    atomic(LAUNCHER, LAUNCH, mode=0o755)
+    LAUNCHER.chmod(0o755)
+
+
+def scheduled(kind):
+    path = CRON if kind == "cron" else UNIT
+    return (
+        path.is_file()
+        and f"/usr/bin/python3 {STATE}/install.py update" in path.read_text()
+        and (kind == "cron" or TIMER.is_file())
+    )
+
+
+def set_auto(meta, enable):
+    kind = meta["scheduler"]
+    if scheduled(kind) != enable:
+        if enable:
+            kind = scheduler()
+        schedule(kind, enable)
+        meta["scheduler"] = kind
+        save(meta, "installed")
+    require(scheduled(kind) == enable, "Не удалось изменить расписание.")
+    print(
+        "Автообновления включены на 05:17 по времени VPS."
+        if enable
+        else "Автообновления выключены."
+    )
 
 
 def scheduler():
@@ -536,6 +588,7 @@ def repair_portal(meta):
 
 
 def install():
+    check_launcher()
     kind = scheduler()
     meta = inspect_service()
     files = {name: Path(meta[name]) for name in ("caddy", "compose")}
@@ -562,7 +615,14 @@ def install():
         (base / (name + ".old")).write_bytes(old[name])
     (base / "compose.new").write_text(project, encoding="utf-8")
     (base / "caddy.new").write_text(new, encoding="utf-8")
-    for name in ("install.py", "probes.sh", "update.sh", "limits.conf", "authcheck.py"):
+    for name in (
+        "install.py",
+        "probes.sh",
+        "update.sh",
+        "limits.conf",
+        "authcheck.py",
+        "maintenance.py",
+    ):
         if (HERE / name).resolve() != STATE / name:
             atomic(STATE / name, (HERE / name).read_bytes())
     print("1/4 Проверка Compose и исходных ответов HTTPS...", flush=True)
@@ -597,11 +657,14 @@ def install():
         for name, path in files.items():
             atomic(path, (base / (name + ".new")).read_bytes())
         activate(meta, target)
+        enable_menu()
         schedule(kind, True)
         save(meta, "installed")
     except (Exception, KeyboardInterrupt):
         rollback(meta)
         raise
+    maintenance.cleanup()
+    print("Управление — caddy-menu")
     print(
         f"Готово. Caddy 2.11.9, HTTPS проверен. Автообновление через {kind} ежедневно в 05:17 по времени VPS."
     )
@@ -621,26 +684,39 @@ def verify_auth(meta, directory):
 
 
 def upgrade_checks(meta):
+    check_launcher()
     verify_auth(meta, HERE)
     # The existing scheduler calls STATE/install.py. Publish that entry point last.
-    for name in ("authcheck.py", "update.sh", "install.py"):
+    for name in ("maintenance.py", "authcheck.py", "update.sh", "install.py"):
         atomic(STATE / name, (HERE / name).read_bytes())
-    print("Проверки авторизации включены. Контейнер и расписание не менялись.")
+    enable_menu()
+    maintenance.cleanup()
+    print(
+        "Установлены меню и автоочистка. Caddy и расписание не менялись. Запуск — caddy-menu."
+    )
 
 
 def main():
     mode = sys.argv[1:] or ["install"]
     require(
-        mode
+        len(mode) == 1
+        and mode[0]
         in (
-            ["install"],
-            ["rollback"],
-            ["update"],
-            ["repair-portal"],
-            ["upgrade-checks"],
-            ["auth-check"],
+            "install",
+            "rollback",
+            "update",
+            "repair-portal",
+            "upgrade-checks",
+            "auth-check",
+            "upgrade",
+            "menu",
+            "check",
+            "auto-on",
+            "auto-off",
+            "clean",
+            "previous",
         ),
-        "Допустимы install, rollback, update, repair-portal, upgrade-checks, auth-check.",
+        "Неизвестная команда. Для управления запустите caddy-menu.",
     )
     require(
         os.geteuid() == 0 and sys.platform == "linux", "Запустите от root на Linux."
@@ -658,6 +734,9 @@ def main():
         and not (STATE.stat().st_mode & 0o077),
         "Каталог состояния должен принадлежать root с правами 700.",
     )
+    if mode == ["menu"]:
+        maintenance.menu(STATE / "install.py", RECORD, scheduled)
+        return
     with (STATE / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         meta = json.loads(RECORD.read_text()) if RECORD.exists() else None
@@ -673,7 +752,17 @@ def main():
             meta["status"] == "installed",
             "Незавершённое переключение. Выполните install.py rollback.",
         )
-        if mode == ["upgrade-checks"]:
+        maintenance.rotate_log(STATE / "update.log")
+        if mode in (["auto-on"], ["auto-off"]):
+            set_auto(meta, mode == ["auto-on"])
+            return
+        if mode == ["clean"]:
+            maintenance.cleanup(confirm=True)
+            return
+        if mode == ["check"]:
+            maintenance.check_release()
+            return
+        if mode in (["upgrade-checks"], ["upgrade"]):
             upgrade_checks(meta)
             return
         if mode == ["auth-check"]:
@@ -682,23 +771,29 @@ def main():
         if mode == ["repair-portal"]:
             repair_portal(meta)
             return
-        if mode == ["update"]:
+        if mode in (["update"], ["previous"]):
             service = rendered(meta["compose"])["services"][meta["service"]]
             check_environment(service.get("environment", {}))
             print(
                 time.strftime("%Y-%m-%d %H:%M:%S"),
-                "Проверка обновлений Caddy",
+                "Проверка обновлений Caddy"
+                if mode == ["update"]
+                else "Возврат предыдущей сборки",
                 flush=True,
             )
             result = subprocess.run(
-                ["bash", STATE / "update.sh"],
-                capture_output=True,
+                ["bash", STATE / "update.sh", mode[0]],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
                 text=True,
                 check=False,
             )
             # Avoid recording Docker diagnostics that may contain environment values.
             messages = {
                 "Already up to date",
+                "Предыдущая сборка недоступна для отката.",
+                "Предыдущая сборка восстановлена.",
+                "Очистка завершена не полностью.",
                 "Portal login and API keys passed",
                 "Candidate auth checks failed, keeping current version",
                 "Restored image auth checks failed",
@@ -709,9 +804,10 @@ def main():
                 "Rollback needs intervention",
                 "Update failed, restoring previous image",
             }
-            for line in (result.stdout + "\n" + result.stderr).splitlines():
+            for line in result.stdout.splitlines():
                 if (
                     line in messages
+                    or re.fullmatch(r"Удалено старых образов Caddy — [0-9]+", line)
                     or re.fullmatch("Auth check failed: [a-zA-Z ]{1,32}", line)
                     or re.fullmatch(r"Auth check failed at line [0-9]+ [A-Za-z]+", line)
                 ):
@@ -737,6 +833,9 @@ if __name__ == "__main__":
     signal.signal(signal.SIGHUP, interrupt)
     try:
         main()
+    except BlockingIOError:
+        print("Уже выполняется другая операция Caddy.", file=sys.stderr)
+        sys.exit(1)
     except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 - never emit private config in tracebacks
         reason = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
         print("Остановлено.", reason, file=sys.stderr)
