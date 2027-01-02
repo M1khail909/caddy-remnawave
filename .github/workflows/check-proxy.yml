@@ -26,6 +26,21 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}:2.11.9-r5.1"
           docker pull "$image"
           echo "IMAGE=$image" >> "$GITHUB_ENV"
+      - name: Exercise isolated login and key enrollment
+        run: |
+          cd deploy
+          python3 - "$IMAGE" <<'PY'
+          import sys, secrets, authcheck, install
+          from pathlib import Path
+          config = install.portal_config(Path('tests/edge.caddyfile').read_text())
+          authcheck.docker_source = authcheck.docker
+          authcheck.docker = lambda *a: config.encode()
+          probe = authcheck.probe_config('fixture')
+          authcheck.docker = authcheck.docker_source
+          password = secrets.token_hex(16)
+          with authcheck.sandbox(sys.argv[1], probe, password, None) as container:
+              authcheck.exercise(container, password, secrets.token_hex(32), True)
+          PY
       - name: Build ephemeral legacy credential fixture
         if: matrix.layout == 'external'
         run: |

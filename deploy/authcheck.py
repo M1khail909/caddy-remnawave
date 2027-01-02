@@ -179,6 +179,7 @@ def request(container, path, *, payload=None, cookies=None, headers=None):
     if cookies is not None:
         for value in response.headers.get_all("Set-Cookie", []):
             cookies.load(value)
+    print("Probe", path, response.status, file=sys.stderr)
     return response.status, response.read()
 
 
@@ -196,6 +197,8 @@ def exercise(container, password, api_key, enroll):
 
     def post(path, payload):
         code, result = request(container, path, payload=payload, cookies=cookies)
+        if code != 200:
+            print("Synthetic POST", path, code, file=sys.stderr)
         check(code == 200)
         return json.loads(result)
 
@@ -303,6 +306,7 @@ if __name__ == "__main__":
         while (
             trace.tb_next is not None
             and trace.tb_next.tb_frame.f_code.co_filename == __file__
+            and trace.tb_next.tb_frame.f_code.co_name not in ("check","docker")
         ):
             trace = trace.tb_next
         print(
