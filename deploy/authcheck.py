@@ -99,7 +99,7 @@ def sandbox(image, config, password, database):
             name,
             "sh",
             "-c",
-            "mkfifo /tmp/request && cat >/tmp/Caddyfile",
+            "cat >/tmp/Caddyfile",
             data=config,
         )
         if database:
@@ -192,9 +192,11 @@ def request(
         container,
         "sh",
         "-c",
-        # A writer stays open until the server closes this HTTP connection.
-        # Otherwise nc can cancel password or key validation on stdin EOF.
-        "exec 3<>/tmp/request; cat >&3; exec nc -w 8 127.0.0.1 8080 <&3",
+        # BusyBox nc half-closes TCP as soon as stdin ends. Give the local
+        # handler time to finish checking credentials before closing input.
+        "(cat; sleep 1) | nc -w 5 127.0.0.1 8080"
+        if body or "/sandbox" in path or headers
+        else "nc -w 5 127.0.0.1 8080",
         data="\r\n".join(lines).encode() + body,
     )
     response = http.client.HTTPResponse(ResponseStream(raw))
