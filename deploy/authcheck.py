@@ -114,7 +114,7 @@ def sandbox(image, config, password, database):
             "-e",
             "REMNAWAVE_CUSTOM_LOGIN_ROUTE=entry",
             "-e",
-            "AUTH_TOKEN_LIFETIME=600",
+            "AUTH_TOKEN_LIFETIME=3600",
             name,
             "caddy",
             "run",
@@ -137,7 +137,7 @@ class ResponseStream:
 
 def request(container, path, *, payload=None, cookies=None, headers=None):
     fields = {
-        "Host": "panel.example.test:8080",
+        "Host": "panel.example.test",
         "Connection": "close",
         "User-Agent": "Caddy-Auth-Check/1.0",
         **(headers or {}),
@@ -149,7 +149,7 @@ def request(container, path, *, payload=None, cookies=None, headers=None):
             {
                 "Content-Type": "application/json",
                 "Accept": "application/json",
-                "Origin": "http://panel.example.test:8080",
+                "Origin": "http://panel.example.test",
                 "Content-Length": str(len(body)),
             }
         )
@@ -163,17 +163,35 @@ def request(container, path, *, payload=None, cookies=None, headers=None):
         "",
     ]
     # stdin only: no password, key or session value in argv or the Docker logs.
-    raw = docker(
-        "exec",
-        "-i",
-        container,
-        "nc",
-        "-w",
-        "5",
-        "127.0.0.1",
-        "8080",
-        data="\r\n".join(lines).encode() + body,
-    )
+    # Keep stdin open until Caddy finishes. An early TCP half-close from nc
+    # cancels the HTTP request context while the portal is issuing a session.
+    with subprocess.Popen(
+        [
+            "docker",
+            "exec",
+            "-i",
+            container,
+            "nc",
+            "-w",
+            "5",
+            "127.0.0.1",
+            "8080",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as proc:
+        with proc.stdin as writer:
+            proc.stdin = None
+            try:
+                writer.write("\r\n".join(lines).encode() + body)
+                writer.flush()
+                raw, _ = proc.communicate(timeout=10)
+            except BaseException:
+                proc.kill()
+                raise
+            if proc.returncode:
+                raise subprocess.CalledProcessError(proc.returncode, "portal request")
     response = http.client.HTTPResponse(ResponseStream(raw))
     response.begin()
     if cookies is not None:
@@ -306,7 +324,7 @@ if __name__ == "__main__":
         while (
             trace.tb_next is not None
             and trace.tb_next.tb_frame.f_code.co_filename == __file__
-            and trace.tb_next.tb_frame.f_code.co_name not in ("check","docker")
+            and trace.tb_next.tb_frame.f_code.co_name not in ("check", "docker")
         ):
             trace = trace.tb_next
         print(
